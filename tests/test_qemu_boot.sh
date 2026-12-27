@@ -159,6 +159,8 @@ int main(int argc, char **argv) {
     const char *base = basename(arg_copy);
 
     if (strcmp(base, "zram-setup.sh") == 0) {
+        int fd = open("/run/qemu-zram-ok", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) close(fd);
         log_console("QEMU_ZRAM_HOOK_OK\n");
         return 0;
     }
@@ -199,6 +201,12 @@ int main(int argc, char **argv) {
             }
         } else {
             log_console("REAL_EFIFB_ABSENT\n");
+        }
+
+        int rfd = open("/run/5s-first-app-served", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (rfd >= 0) close(rfd);
+        for (int i = 0; i < 30 && access("/run/qemu-zram-ok", F_OK) != 0; i++) {
+            usleep(100000);
         }
 
         usleep(200000);

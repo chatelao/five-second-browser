@@ -68,6 +68,7 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" ~/.cache/debootstrap
           sudo VERSION="$REL_VERSION" ENABLE_LIBDVDCSS=1 BASE_ROOTFS="$PWD/build/iso_work/rootfs" bash scripts/build_usb_img.sh
           sudo REQUIRE_QEMU=1 bash tests/test_qemu_usb_uefi.sh
+          sudo VERSION="$REL_VERSION" REQUIRE_QEMU=1 bash tests/test_qemu_iso_install.sh
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
