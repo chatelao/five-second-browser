@@ -184,6 +184,9 @@ if [[ "$EUID" -eq 0 ]]; then
     chown "${RUN_UID}:${RUN_GID}" "$XDG_RUNTIME_DIR"
     chmod 0700 "$XDG_RUNTIME_DIR"
     mkdir -p "$STATE_DIR/profiles"
+    if [[ "$(stat -c %u "$STATE_DIR" 2>/dev/null || echo -1)" != "$RUN_UID" ]]; then
+      chown "${RUN_UID}:${RUN_GID}" "$STATE_DIR" 2>/dev/null || true
+    fi
     for _dir in "$HOME" "$STATE_DIR/chromium_cache" "$STATE_DIR/chromium_profile" "$STATE_DIR/profiles"; do
       if [[ "$(stat -c %u "$_dir" 2>/dev/null || echo -1)" != "$RUN_UID" ]]; then
         chown -R "${RUN_UID}:${RUN_GID}" "$_dir"
@@ -232,6 +235,17 @@ for _ in $(seq 1 200); do
   fi
   sleep 0.05
 done
+
+# Mesa/libEGL opens /dev/dri/renderD* directly inside the kiosk process (not via seatd).
+# If udev created renderD* as root:render 0660 before/without kiosk having render access,
+# EGL initialization fails with "Permission denied" and Cage renders a black screen.
+if [[ "$EUID" -eq 0 && -n "$RUN_GID" ]]; then
+  for _rn in /dev/dri/renderD*; do
+    [[ -e "$_rn" ]] || continue
+    chgrp "$RUN_GID" "$_rn" 2>/dev/null || chmod 0666 "$_rn" 2>/dev/null || true
+    chmod g+rw "$_rn" 2>/dev/null || true
+  done
+fi
 
 dump_debug_log() {
   local reason="${1:-snapshot}"

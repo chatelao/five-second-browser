@@ -319,6 +319,13 @@ ensure_iwd_running() {
     if iwctl device list >/dev/null 2>&1 || pgrep -x iwd >/dev/null 2>&1; then
       exit 0
     fi
+    if [[ -f /run/5s-iwd-supervisor.pid ]]; then
+      local _sup_pid
+      _sup_pid="$(cat /run/5s-iwd-supervisor.pid 2>/dev/null || true)"
+      if [[ -n "$_sup_pid" ]] && kill -0 "$_sup_pid" 2>/dev/null; then
+        exit 0
+      fi
+    fi
     mkdir -p /var/lib/iwd /etc/iwd
     if [[ ! -f /etc/iwd/main.conf ]] || ! grep -q 'EnableNetworkConfiguration=true' /etc/iwd/main.conf 2>/dev/null; then
       cat > /etc/iwd/main.conf <<'EOF'
@@ -328,7 +335,30 @@ EnableNetworkConfiguration=true
 EnableIPv6=false
 EOF
     fi
-    /usr/libexec/iwd >> "$LOCAL_LOG_DIR/iwd.log" 2>&1 &
+    # Supervise iwd with bounded restarts to recover from transient libell segfaults (Debian 12)
+    (
+      echo "${BASHPID:-$$}" > /run/5s-iwd-supervisor.pid 2>/dev/null || true
+      _iwd_pid=""
+      trap '[[ -n "$_iwd_pid" ]] && kill "$_iwd_pid" 2>/dev/null || true; rm -f /run/5s-iwd-supervisor.pid; exit 0' TERM INT
+      _restarts=0
+      while [[ "$_restarts" -le 5 ]]; do
+        /usr/libexec/iwd >> "$LOCAL_LOG_DIR/iwd.log" 2>&1 &
+        _iwd_pid=$!
+        _rc=0
+        wait "$_iwd_pid" || _rc=$?
+        _iwd_pid=""
+        if [[ "$_rc" -eq 0 ]]; then
+          break
+        fi
+        _restarts=$(( _restarts + 1 ))
+        printf '[5s-net] iwd exited with code %s (restart %d/5)\n' "$_rc" "$_restarts" >> "$LOCAL_LOG_DIR/iwd.log" 2>/dev/null || true
+        if [[ "$_restarts" -gt 5 ]]; then
+          break
+        fi
+        sleep 1
+      done
+      rm -f /run/5s-iwd-supervisor.pid 2>/dev/null || true
+    ) >/dev/null 2>&1 &
     for _ in $(seq 1 25); do
       if iwctl device list >/dev/null 2>&1; then
         break
