@@ -8,6 +8,10 @@ if ! grep -qw '5s_autoinstall=1' /proc/cmdline 2>/dev/null; then
   exit 0
 fi
 
+if grep -q 'console=ttyS0' /proc/cmdline 2>/dev/null && [[ -w /dev/ttyS0 ]]; then
+  exec > >(tee -a /dev/ttyS0) 2>&1
+fi
+
 on_error() {
   local rc=$?
   local line=$1
