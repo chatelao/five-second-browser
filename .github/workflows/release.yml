@@ -10,14 +10,37 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  build:
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Cache APT packages
+      - name: Compute release metadata and rootfs cache key
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            REL_VERSION="${GITHUB_REF_NAME#v}"
+          else
+            REL_VERSION="$(tr -d '[:space:]' < VERSION)"
+          fi
+          echo "version=$REL_VERSION" >> "$GITHUB_OUTPUT"
+          MONTH="$(date -u +%Y-%m)"
+          ROOTFS_HASH="$(
+            {
+              echo "ENABLE_LIBDVDCSS=1"
+              echo "MONTH=$MONTH"
+              grep -E '(--include=|firmware-iwlwifi|mpv libdvdnav4|deb http://)' scripts/build_iso.sh
+              cat scripts/trim_rootfs.sh
+            } | sha256sum | cut -c1-16
+          )"
+          echo "rootfs_hash=$ROOTFS_HASH" >> "$GITHUB_OUTPUT"
+          echo "month=$MONTH" >> "$GITHUB_OUTPUT"
+
+      - name: Cache APT packages (runner)
         uses: actions/cache@v4
         with:
           path: ~/.cache/apt-archives
@@ -29,9 +52,23 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/debootstrap
-          key: ${{ runner.os }}-debootstrap-bookworm-${{ hashFiles('scripts/build_iso.sh') }}
+          key: ${{ runner.os }}-debootstrap-bookworm-${{ steps.meta.outputs.rootfs_hash }}
           restore-keys: |
             ${{ runner.os }}-debootstrap-bookworm-
+
+      - name: Cache chroot APT packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/apt-chroot
+          key: ${{ runner.os }}-apt-chroot-bookworm-${{ steps.meta.outputs.rootfs_hash }}
+          restore-keys: |
+            ${{ runner.os }}-apt-chroot-bookworm-
+
+      - name: Cache base Debian 12 rootfs
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/base-rootfs
+          key: ${{ runner.os }}-base-rootfs-bookworm-${{ steps.meta.outputs.rootfs_hash }}
 
       - name: Install build, test, and packaging dependencies
         run: |
@@ -49,11 +86,7 @@ jobs:
 
       - name: Lint, build, test, QEMU boot check, and package assets
         run: |
-          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
-            REL_VERSION="${GITHUB_REF_NAME#v}"
-          else
-            REL_VERSION="$(tr -d '[:space:]' < VERSION)"
-          fi
+          REL_VERSION="${{ steps.meta.outputs.version }}"
           export VERSION="$REL_VERSION"
           shellcheck scripts/*.sh src/*/*.sh tests/*.sh
           python3 -m py_compile src/disc/disc_manager.py src/proxy/cache_proxy.py tests/test_disc_manager.py tests/test_cache_proxy.py
@@ -63,12 +96,83 @@ jobs:
           make package
           bash tests/test_release_bundle.sh
           REQUIRE_QEMU=1 bash tests/test_qemu_boot.sh
-          mkdir -p ~/.cache/debootstrap
-          sudo VERSION="$REL_VERSION" ENABLE_LIBDVDCSS=1 DEBOOTSTRAP_CACHE_DIR="$HOME/.cache/debootstrap" bash scripts/build_iso.sh
-          sudo chown -R "$(id -u):$(id -g)" ~/.cache/debootstrap
+          mkdir -p ~/.cache/debootstrap ~/.cache/apt-chroot ~/.cache/base-rootfs
+          sudo VERSION="$REL_VERSION" ENABLE_LIBDVDCSS=1 \
+            DEBOOTSTRAP_CACHE_DIR="$HOME/.cache/debootstrap" \
+            CHROOT_APT_CACHE_DIR="$HOME/.cache/apt-chroot" \
+            BASE_ROOTFS_CACHE_TAR="$HOME/.cache/base-rootfs/bookworm-base.tar.lz4" \
+            bash scripts/build_iso.sh
+          sudo chown -R "$(id -u):$(id -g)" ~/.cache/debootstrap ~/.cache/apt-chroot ~/.cache/base-rootfs
           sudo VERSION="$REL_VERSION" ENABLE_LIBDVDCSS=1 BASE_ROOTFS="$PWD/build/iso_work/rootfs" bash scripts/build_usb_img.sh
-          sudo VERSION="$REL_VERSION" REQUIRE_QEMU=1 bash tests/test_qemu_usb_uefi.sh
-          sudo VERSION="$REL_VERSION" REQUIRE_QEMU=1 bash tests/test_qemu_iso_install.sh
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dist
+          path: |
+            dist/*.img.xz
+            dist/*.iso
+            dist/5s-browser_*_amd64.deb
+            dist/HOWTO.md
+            dist/SHA256SUMS
+          retention-days: 1
+
+  test-usb-uefi:
+    runs-on: ubuntu-24.04
+    needs: build
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: dist
+
+      - name: Install QEMU test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 ovmf xz-utils e2fsprogs dosfstools parted
+
+      - name: Run USB/SD UEFI QEMU boot test
+        run: sudo VERSION="${{ needs.build.outputs.version }}" REQUIRE_QEMU=1 bash tests/test_qemu_usb_uefi.sh
+
+  test-iso-install:
+    runs-on: ubuntu-24.04
+    needs: build
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: dist
+
+      - name: Install QEMU test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 ovmf e2fsprogs dosfstools parted
+
+      - name: Run ISO unattended install + UEFI reboot E2E test
+        run: sudo VERSION="${{ needs.build.outputs.version }}" REQUIRE_QEMU=1 bash tests/test_qemu_iso_install.sh
+
+  publish:
+    runs-on: ubuntu-24.04
+    needs: [build, test-usb-uefi, test-iso-install]
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: dist
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

@@ -21,58 +21,94 @@ mkdir -p "$ROOTFS" "$ISO_DIR/live" "$ISO_DIR/boot/grub"
 # shellcheck source=scripts/trim_rootfs.sh
 source "$ROOT_DIR/scripts/trim_rootfs.sh"
 
-echo "1. Bootstrapping minimal Debian 12 (bookworm) amd64 rootfs..."
-DEBOOTSTRAP_ARGS=(
-  --arch=amd64
-  --variant=minbase
-  "--include=linux-image-amd64,live-boot,systemd-sysv,grub-pc,grub-pc-bin,grub-efi-amd64-bin,dosfstools,parted,e2fsprogs,squashfs-tools,kmod,udev,python3,lz4,curl,ca-certificates"
-)
-if [[ -n "${DEBOOTSTRAP_CACHE_DIR:-}" ]]; then
-  mkdir -p "$DEBOOTSTRAP_CACHE_DIR"
-  DEBOOTSTRAP_ARGS+=(--cache-dir="$DEBOOTSTRAP_CACHE_DIR")
-fi
-debootstrap "${DEBOOTSTRAP_ARGS[@]}" bookworm "$ROOTFS" http://deb.debian.org/debian
-
-configure_dpkg_filters "$ROOTFS"
-
-cat > "$ROOTFS/etc/apt/sources.list" <<'EOF'
-deb http://deb.debian.org/debian bookworm main contrib non-free-firmware
-deb http://deb.debian.org/debian-security bookworm-security main contrib non-free-firmware
-EOF
-
-printf '#!/bin/sh\nexit 101\n' > "$ROOTFS/usr/sbin/policy-rc.d"
-chmod +x "$ROOTFS/usr/sbin/policy-rc.d"
-
-mount --bind /dev "$ROOTFS/dev"
-mount --bind /proc "$ROOTFS/proc"
-mount --bind /sys "$ROOTFS/sys"
 cleanup_mounts() {
+  umount "$ROOTFS/var/cache/apt/archives" 2>/dev/null || true
   umount "$ROOTFS/sys" 2>/dev/null || true
   umount "$ROOTFS/proc" 2>/dev/null || true
   umount "$ROOTFS/dev" 2>/dev/null || true
 }
 trap cleanup_mounts EXIT
 
-echo "2. Installing Intel AC-3165 Wi-Fi firmware, Gen8 VA-API driver, iwd, seatd, xwayland, cage, chromium, mpv/disc libs, and 5s-browser..."
-chroot "$ROOTFS" apt-get update
-DEBIAN_FRONTEND=noninteractive chroot "$ROOTFS" apt-get install -y --no-install-recommends \
-  firmware-iwlwifi intel-microcode iucode-tool wireless-regdb iproute2 i965-va-driver dbus iwd dhcpcd-base seatd xwayland cage chromium \
-  mpv libdvdnav4 libdvdread8 libbluray2 libaacs0 libbdplus0 eject alsa-utils
-if [[ "${ENABLE_LIBDVDCSS:-0}" == "1" ]]; then
-  chroot "$ROOTFS" sh -c 'echo "libdvd-pkg libdvd-pkg/first-install note" | debconf-set-selections'
-  chroot "$ROOTFS" sh -c 'echo "libdvd-pkg libdvd-pkg/build boolean true" | debconf-set-selections'
-  chroot "$ROOTFS" sh -c 'echo "libdvd-pkg libdvd-pkg/post-invoke_hook-install boolean false" | debconf-set-selections'
-  DEBIAN_FRONTEND=noninteractive chroot "$ROOTFS" apt-get install -y --no-install-recommends libdvd-pkg
-  DEBIAN_FRONTEND=noninteractive chroot "$ROOTFS" dpkg-reconfigure -f noninteractive libdvd-pkg
-  mkdir -p "$ROOTFS/tmp/libdvdcss-keep"
-  cp -a "$ROOTFS"/usr/lib/x86_64-linux-gnu/libdvdcss.so.2* "$ROOTFS/tmp/libdvdcss-keep/"
-  DEBIAN_FRONTEND=noninteractive chroot "$ROOTFS" apt-get purge -y libdvd-pkg
-  DEBIAN_FRONTEND=noninteractive chroot "$ROOTFS" apt-get autoremove -y --purge
-  cp -a "$ROOTFS"/tmp/libdvdcss-keep/libdvdcss.so.2* "$ROOTFS/usr/lib/x86_64-linux-gnu/"
-  rm -rf "$ROOTFS/tmp/libdvdcss-keep" "$ROOTFS/usr/src/libdvd-pkg"
-  chroot "$ROOTFS" ldconfig
-  test -f "$ROOTFS/usr/lib/x86_64-linux-gnu/libdvdcss.so.2"
+if [[ -n "${BASE_ROOTFS_CACHE_TAR:-}" && -f "$BASE_ROOTFS_CACHE_TAR" ]]; then
+  echo "1. Restoring cached base Debian 12 rootfs from $BASE_ROOTFS_CACHE_TAR..."
+  tar --numeric-owner -I "lz4 -d" -xf "$BASE_ROOTFS_CACHE_TAR" -C "$ROOTFS"
+  mount --bind /dev "$ROOTFS/dev"
+  mount --bind /proc "$ROOTFS/proc"
+  mount --bind /sys "$ROOTFS/sys"
+else
+  echo "1. Bootstrapping minimal Debian 12 (bookworm) amd64 rootfs..."
+  DEBOOTSTRAP_ARGS=(
+    --arch=amd64
+    --variant=minbase
+    "--include=linux-image-amd64,live-boot,systemd-sysv,grub-pc,grub-pc-bin,grub-efi-amd64-bin,dosfstools,parted,e2fsprogs,squashfs-tools,kmod,udev,python3,lz4,curl,ca-certificates"
+  )
+  if [[ -n "${DEBOOTSTRAP_CACHE_DIR:-}" ]]; then
+    mkdir -p "$DEBOOTSTRAP_CACHE_DIR"
+    DEBOOTSTRAP_ARGS+=(--cache-dir="$DEBOOTSTRAP_CACHE_DIR")
+  fi
+  debootstrap "${DEBOOTSTRAP_ARGS[@]}" bookworm "$ROOTFS" http://deb.debian.org/debian
+
+  configure_dpkg_filters "$ROOTFS"
+
+  cat > "$ROOTFS/etc/apt/sources.list" <<'EOF'
+deb http://deb.debian.org/debian bookworm main contrib non-free-firmware
+deb http://deb.debian.org/debian-security bookworm-security main contrib non-free-firmware
+EOF
+
+  printf '#!/bin/sh\nexit 101\n' > "$ROOTFS/usr/sbin/policy-rc.d"
+  chmod +x "$ROOTFS/usr/sbin/policy-rc.d"
+
+  mount --bind /dev "$ROOTFS/dev"
+  mount --bind /proc "$ROOTFS/proc"
+  mount --bind /sys "$ROOTFS/sys"
+
+  APT_KEEP_OPTS=()
+  if [[ -n "${CHROOT_APT_CACHE_DIR:-}" ]]; then
+    mkdir -p "$CHROOT_APT_CACHE_DIR/partial" "$ROOTFS/var/cache/apt/archives"
+    mount --bind "$CHROOT_APT_CACHE_DIR" "$ROOTFS/var/cache/apt/archives"
+    APT_KEEP_OPTS=(-o 'APT::Keep-Downloaded-Packages=true')
+  fi
+
+  echo "2. Installing Intel AC-3165 Wi-Fi firmware, Gen8 VA-API driver, iwd, seatd, xwayland, cage, chromium, mpv/disc libs..."
+  chroot "$ROOTFS" apt-get update
+  DEBIAN_FRONTEND=noninteractive INITRD=No chroot "$ROOTFS" apt-get install -y --no-install-recommends "${APT_KEEP_OPTS[@]}" \
+    firmware-iwlwifi intel-microcode iucode-tool wireless-regdb iproute2 i965-va-driver dbus iwd dhcpcd-base seatd xwayland cage chromium \
+    mpv libdvdnav4 libdvdread8 libbluray2 libaacs0 libbdplus0 eject alsa-utils
+  if [[ "${ENABLE_LIBDVDCSS:-0}" == "1" ]]; then
+    chroot "$ROOTFS" sh -c 'echo "libdvd-pkg libdvd-pkg/first-install note" | debconf-set-selections'
+    chroot "$ROOTFS" sh -c 'echo "libdvd-pkg libdvd-pkg/build boolean true" | debconf-set-selections'
+    chroot "$ROOTFS" sh -c 'echo "libdvd-pkg libdvd-pkg/post-invoke_hook-install boolean false" | debconf-set-selections'
+    DEBIAN_FRONTEND=noninteractive INITRD=No chroot "$ROOTFS" apt-get install -y --no-install-recommends "${APT_KEEP_OPTS[@]}" libdvd-pkg
+    DEBIAN_FRONTEND=noninteractive INITRD=No chroot "$ROOTFS" dpkg-reconfigure -f noninteractive libdvd-pkg
+    mkdir -p "$ROOTFS/tmp/libdvdcss-keep"
+    cp -a "$ROOTFS"/usr/lib/x86_64-linux-gnu/libdvdcss.so.2* "$ROOTFS/tmp/libdvdcss-keep/"
+    DEBIAN_FRONTEND=noninteractive INITRD=No chroot "$ROOTFS" apt-get purge -y libdvd-pkg
+    DEBIAN_FRONTEND=noninteractive INITRD=No chroot "$ROOTFS" apt-get autoremove -y --purge
+    cp -a "$ROOTFS"/tmp/libdvdcss-keep/libdvdcss.so.2* "$ROOTFS/usr/lib/x86_64-linux-gnu/"
+    rm -rf "$ROOTFS/tmp/libdvdcss-keep" "$ROOTFS/usr/src/libdvd-pkg"
+    chroot "$ROOTFS" ldconfig
+    test -f "$ROOTFS/usr/lib/x86_64-linux-gnu/libdvdcss.so.2"
+  fi
+
+  if [[ -n "${CHROOT_APT_CACHE_DIR:-}" ]]; then
+    umount "$ROOTFS/var/cache/apt/archives" 2>/dev/null || true
+    rm -rf "$CHROOT_APT_CACHE_DIR/partial" "$CHROOT_APT_CACHE_DIR/lock"
+  fi
+  chroot "$ROOTFS" apt-get clean
+
+  if [[ -n "${BASE_ROOTFS_CACHE_TAR:-}" ]]; then
+    echo "Saving base rootfs cache to $BASE_ROOTFS_CACHE_TAR..."
+    cleanup_mounts
+    mkdir -p "$(dirname "$BASE_ROOTFS_CACHE_TAR")"
+    tar --numeric-owner -I "lz4 -1" -cf "${BASE_ROOTFS_CACHE_TAR}.tmp" -C "$ROOTFS" .
+    mv -f "${BASE_ROOTFS_CACHE_TAR}.tmp" "$BASE_ROOTFS_CACHE_TAR"
+    mount --bind /dev "$ROOTFS/dev"
+    mount --bind /proc "$ROOTFS/proc"
+    mount --bind /sys "$ROOTFS/sys"
+  fi
 fi
+
+echo "2b. Installing 5s-browser package..."
 cp "$DEB_FILE" "$ROOTFS/tmp/5s-browser.deb"
 chroot "$ROOTFS" dpkg -i /tmp/5s-browser.deb
 rm -f "$ROOTFS/tmp/5s-browser.deb" "$ROOTFS/usr/sbin/policy-rc.d"
