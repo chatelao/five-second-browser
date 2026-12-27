@@ -106,8 +106,11 @@ fi
 
 # Load KEYBOARD_LAYOUT, TIMEZONE, DEBUG_TTY from wifi.txt if present
 DEBUG_VT_SWITCH=0
-if grep -qiE '(^| )5s\.debug=1( |$)' /proc/cmdline 2>/dev/null; then
-  DEBUG_VT_SWITCH=1
+if [[ -r /proc/cmdline ]]; then
+  _cmdline="$(< /proc/cmdline)"
+  case " ${_cmdline,,} " in
+    *" 5s.debug=1 "*) DEBUG_VT_SWITCH=1 ;;
+  esac
 fi
 for _cfg_cand in "$STATE_DIR/wifi.txt" "/boot/efi/wifi.txt" "/boot/efi/WIFI.TXT"; do
   if [[ -f "$_cfg_cand" ]]; then
@@ -116,8 +119,13 @@ for _cfg_cand in "$STATE_DIR/wifi.txt" "/boot/efi/wifi.txt" "/boot/efi/WIFI.TXT"
       [[ -z "$_ln" || "$_ln" == \#* || "$_ln" != *=* ]] && continue
       _k="${_ln%%=*}"
       _v="${_ln#*=}"
-      _k="$(printf '%s' "$_k" | tr '[:lower:]' '[:upper:]' | xargs)"
-      _v="$(printf '%s' "$_v" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//')"
+      _k="${_k#"${_k%%[![:space:]]*}"}"
+      _k="${_k%"${_k##*[![:space:]]}"}"
+      _k="${_k^^}"
+      _v="${_v#"${_v%%[![:space:]]*}"}"
+      _v="${_v%"${_v##*[![:space:]]}"}"
+      _v="${_v#\"}"
+      _v="${_v%\"}"
       case "$_k" in
         KEYBOARD_LAYOUT)
           if [[ -n "$_v" ]]; then
@@ -152,17 +160,23 @@ RUN_GID=""
 SEATD_PID=""
 DEFAULT_LIBSEAT_BACKEND="builtin"
 
-if [[ "$(id -u)" -eq 0 ]]; then
-  if id -u kiosk >/dev/null 2>&1; then
-    RUN_USER="kiosk"
-  elif id -u nobody >/dev/null 2>&1; then
-    RUN_USER="nobody"
-  fi
+lookup_user_passwd() {
+  local target="$1"
+  local line u _p uid gid _g home _sh
+  while IFS=: read -r u _p uid gid _g home _sh; do
+    if [[ "$u" == "$target" ]]; then
+      RUN_USER="$u"
+      RUN_UID="$uid"
+      RUN_GID="$gid"
+      HOME_DIR="${home:-/home/$u}"
+      return 0
+    fi
+  done < /etc/passwd
+  return 1
+}
 
-  if [[ -n "$RUN_USER" ]]; then
-    RUN_UID="$(id -u "$RUN_USER")"
-    RUN_GID="$(id -g "$RUN_USER")"
-    HOME_DIR="$(getent passwd "$RUN_USER" | cut -d: -f6 || true)"
+if [[ "$EUID" -eq 0 ]]; then
+  if lookup_user_passwd "kiosk" || lookup_user_passwd "nobody"; then
     export HOME="${HOME_DIR:-/home/$RUN_USER}"
     export XDG_RUNTIME_DIR="/run/user/${RUN_UID}"
     mkdir -p "$XDG_RUNTIME_DIR" "$HOME/.pki/nssdb" /tmp /tmp/.X11-unix
@@ -186,35 +200,26 @@ if [[ "$(id -u)" -eq 0 ]]; then
   if command -v seatd >/dev/null 2>&1; then
     rm -f /run/seatd.sock
     SEATD_GROUP="video"
-    if [[ "$RUN_USER" == "nobody" ]] || ! getent group video >/dev/null 2>&1; then
-      SEATD_GROUP="$(id -gn "${RUN_USER:-root}")"
+    if [[ "$RUN_USER" == "nobody" ]] || ! grep -q '^video:' /etc/group 2>/dev/null; then
+      SEATD_GROUP="${RUN_USER:-root}"
     fi
     seatd -g "$SEATD_GROUP" >"$STATE_DIR/logs/seatd.log" 2>&1 &
     SEATD_PID=$!
-    for _ in $(seq 1 100); do
+    for _ in $(seq 1 200); do
       [[ -S /run/seatd.sock ]] && break
-      sleep 0.02
+      sleep 0.005
     done
     DEFAULT_LIBSEAT_BACKEND="seatd"
   fi
 else
   export HOME="${HOME:-/tmp}"
-  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/${EUID}}"
   mkdir -p "$XDG_RUNTIME_DIR" "$HOME"
   chmod 0700 "$XDG_RUNTIME_DIR"
 fi
 
 export LIBSEAT_BACKEND="${LIBSEAT_BACKEND:-$DEFAULT_LIBSEAT_BACKEND}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR}/bus}"
-
-if command -v dbus-daemon >/dev/null 2>&1 && [[ ! -S "${XDG_RUNTIME_DIR}/bus" ]]; then
-  if [[ "$(id -u)" -eq 0 && -n "$RUN_UID" ]] && command -v setpriv >/dev/null 2>&1; then
-    setpriv --reuid="$RUN_UID" --regid="$RUN_GID" --init-groups \
-      dbus-daemon --session --address="unix:path=${XDG_RUNTIME_DIR}/bus" --fork --nopidfile 2>/dev/null || true
-  else
-    dbus-daemon --session --address="unix:path=${XDG_RUNTIME_DIR}/bus" --fork --nopidfile 2>/dev/null || true
-  fi
-fi
 
 if [[ ! -e /dev/dri/card0 && ! -e /dev/dri/card1 ]] && command -v modprobe >/dev/null 2>&1; then
   log_msg "5s-browser: running modprobe i915..."
@@ -256,9 +261,15 @@ dump_debug_log() {
   sync_usb_logs
 }
 
-DRI_NODES="$(compgen -G '/dev/dri/card*' | tr '\n' ' ' || true)"
-FB_NODES="$(compgen -G '/dev/fb*' | tr '\n' ' ' || true)"
-log_msg "5s-browser: starting Cage + Chromium (user=${RUN_USER:-$(id -un)} backend=${LIBSEAT_BACKEND} dri=[${DRI_NODES:-none}] fb=[${FB_NODES:-none}] proxy=${PROXY_URL}/app)..."
+DRI_NODES=""
+for _d in /dev/dri/card*; do
+  [[ -e "$_d" ]] && DRI_NODES+="${_d} "
+done
+FB_NODES=""
+for _f in /dev/fb*; do
+  [[ -e "$_f" ]] && FB_NODES+="${_f} "
+done
+log_msg "5s-browser: starting Cage + Chromium (user=${RUN_USER:-unknown} backend=${LIBSEAT_BACKEND} dri=[${DRI_NODES:-none}] fb=[${FB_NODES:-none}] proxy=${PROXY_URL}/app)..."
 
 CHROMIUM_BIN="/usr/bin/chromium"
 if [[ -x /usr/lib/chromium/chromium ]]; then
@@ -278,6 +289,10 @@ run_cage_tier() {
     cage_flags+=(-s)
   fi
 
+  if [[ -r /proc/uptime && -w /run ]]; then
+    read -r _up _ < /proc/uptime || _up="0.00"
+    echo "cage_launch_${tier}_uptime=${_up}" >> /run/5s-boot-marks 2>/dev/null || true
+  fi
   log_msg "5s-browser: launching tier '${tier}' (${CHROMIUM_BIN}) -> ${cage_log}"
 
   # shellcheck disable=SC2016
@@ -322,7 +337,7 @@ run_cage_tier() {
   '
 
   set +e
-  if [[ "$(id -u)" -eq 0 && -n "$RUN_UID" ]] && command -v setpriv >/dev/null 2>&1; then
+  if [[ "$EUID" -eq 0 && -n "$RUN_UID" ]] && command -v setpriv >/dev/null 2>&1; then
     setpriv --reuid="$RUN_UID" --regid="$RUN_GID" --init-groups \
       /usr/bin/cage "${cage_flags[@]}" -- /bin/sh -c "$wrapper" _ "$STATE_DIR" "$PROXY_URL" "$CHROMIUM_BIN" "${tier_flags[@]}" >"$cage_log" 2>&1 &
   else
@@ -331,7 +346,7 @@ run_cage_tier() {
   CAGE_PID=$!
 
   (
-    # Defer USB log/debug flush until +30s so sync() never stalls Chromium cold start
+    # Defer USB log/debug flush until +30s and only mount FAT32 rw if chromium failed to start
     sleep 30
     if kill -0 "$CAGE_PID" 2>/dev/null; then
       if ! pidof chromium >/dev/null 2>&1; then
@@ -339,8 +354,8 @@ run_cage_tier() {
         while IFS= read -r line; do
           log_msg "  [cage:${tier}] $line"
         done < <(tail -n 20 "$cage_log" 2>/dev/null || true)
+        dump_debug_log "30s-${tier}"
       fi
-      dump_debug_log "30s-${tier}"
     fi
   ) >/dev/null 2>&1 &
   WATCHDOG_PID=$!

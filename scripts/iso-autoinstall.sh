@@ -141,6 +141,21 @@ mount --bind /dev "$MOUNT_TARGET/dev"
 mount --bind /proc "$MOUNT_TARGET/proc"
 mount --bind /sys "$MOUNT_TARGET/sys"
 
+# Slim initramfs for internal SATA SSD (drop live-boot, keep only SATA/ext4/i915)
+rm -f "$MOUNT_TARGET/etc/initramfs-tools/conf.d/"*live* \
+      "$MOUNT_TARGET/usr/share/initramfs-tools/scripts/init-bottom/"*live* 2>/dev/null || true
+mkdir -p "$MOUNT_TARGET/etc/initramfs-tools/conf.d"
+cat > "$MOUNT_TARGET/etc/initramfs-tools/conf.d/5s-fastboot.conf" <<'EOF'
+COMPRESS=lz4
+COMPRESSLEVEL=1
+MODULES=list
+EOF
+: > "$MOUNT_TARGET/etc/initramfs-tools/modules"
+for mod in ahci libahci libata sd_mod scsi_mod ext4 crc32c_generic jbd2 mbcache atkbd i8042 i915; do
+  echo "$mod" >> "$MOUNT_TARGET/etc/initramfs-tools/modules"
+done
+chroot "$MOUNT_TARGET" update-initramfs -u || true
+
 chroot "$MOUNT_TARGET" grub-install --target=i386-pc --recheck "$TARGET_DISK" || true
 chroot "$MOUNT_TARGET" grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --no-nvram || true
 chroot "$MOUNT_TARGET" update-grub

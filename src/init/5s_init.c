@@ -9,6 +9,7 @@
 #include <net/if.h>
 #include <poll.h>
 #include <pthread.h>
+#include <pwd.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdio.h>
@@ -19,12 +20,38 @@
 #include <sys/reboot.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <stdarg.h>
 #include <time.h>
+
+#ifndef IOPRIO_WHO_PROCESS
+#define IOPRIO_WHO_PROCESS 1
+#endif
+#ifndef IOPRIO_CLASS_IDLE
+#define IOPRIO_CLASS_IDLE 3
+#endif
+#ifndef IOPRIO_PRIO_VALUE
+#define IOPRIO_PRIO_VALUE(class, data) (((class) << 13) | (data))
+#endif
+
+static void set_idle_ioprio(void) {
+#ifdef SYS_ioprio_set
+    (void)syscall(SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0,
+                  IOPRIO_PRIO_VALUE(IOPRIO_CLASS_IDLE, 0));
+#endif
+}
+
+static long elapsed_ms_since(const struct timespec *start) {
+    struct timespec now = {0, 0};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    long ms = (now.tv_sec - start->tv_sec) * 1000L +
+              (now.tv_nsec - start->tv_nsec) / 1000000L;
+    return ms < 0 ? 0 : ms;
+}
 
 static volatile sig_atomic_t g_shutdown_requested = 0;
 static char g_init_log_path[PATH_MAX + 64] = "";
@@ -112,11 +139,15 @@ static int run_sync_cmd(const char *path, char *const argv[]) {
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
-static pid_t spawn_pinned(int cpu_a, int cpu_b, int niceness, const char *path, char *const argv[]) {
+static pid_t spawn_pinned_prio(int cpu_a, int cpu_b, int niceness, int idle_io, const char *path, char *const argv[]) {
     pid_t pid = fork();
     if (pid < 0) return -1;
     if (pid == 0) {
+        (void)setpgid(0, 0);
         pin_cpus(cpu_a, cpu_b);
+        if (idle_io) {
+            set_idle_ioprio();
+        }
         if (niceness != 0) {
             errno = 0;
             if (nice(niceness) == -1 && errno != 0) {
@@ -128,6 +159,10 @@ static pid_t spawn_pinned(int cpu_a, int cpu_b, int niceness, const char *path, 
         _exit(127);
     }
     return pid;
+}
+
+static pid_t spawn_pinned(int cpu_a, int cpu_b, int niceness, const char *path, char *const argv[]) {
+    return spawn_pinned_prio(cpu_a, cpu_b, niceness, 0, path, argv);
 }
 
 static int is_submount(const char *path, const char *parent) {
@@ -218,17 +253,8 @@ static void setup_pid1_mounts(void) {
         (void)run_sync_cmd("/lib/systemd/systemd-udevd", udevd_argv);
     }
 
-    if (access("/usr/bin/dbus-daemon", X_OK) == 0 &&
-        access("/run/dbus/system_bus_socket", F_OK) != 0) {
-        mkdir("/run/dbus", 0755);
-        mkdir("/var/lib/dbus", 0755);
-        if (access("/usr/bin/dbus-uuidgen", X_OK) == 0) {
-            char *uuid_argv[] = {"/usr/bin/dbus-uuidgen", "--ensure", NULL};
-            (void)run_sync_cmd("/usr/bin/dbus-uuidgen", uuid_argv);
-        }
-        char *dbus_argv[] = {"/usr/bin/dbus-daemon", "--system", "--fork", "--nopidfile", NULL};
-        (void)run_sync_cmd("/usr/bin/dbus-daemon", dbus_argv);
-    }
+    mkdir("/run/dbus", 0755);
+    mkdir("/var/lib/dbus", 0755);
 }
 
 static pid_t spawn_udev_trigger_async(void) {
@@ -236,7 +262,9 @@ static pid_t spawn_udev_trigger_async(void) {
     pid_t pid = fork();
     if (pid < 0) return -1;
     if (pid == 0) {
+        (void)setpgid(0, 0);
         pin_cpus(1, 3);
+        set_idle_ioprio();
         errno = 0;
         if (nice(10) == -1 && errno != 0) {
             /* Best-effort priority adjustment */
@@ -362,25 +390,30 @@ static void *power_button_thread(void *arg) {
     (void)arg;
     struct pollfd fds[16];
     nfds_t nfds = 0;
-    DIR *dir = opendir("/dev/input");
-    if (dir) {
-        struct dirent *ent;
-        while ((ent = readdir(dir)) != NULL && nfds < 16) {
-            if (strncmp(ent->d_name, "event", 5) != 0) continue;
-            char path[PATH_MAX];
-            snprintf(path, sizeof(path), "/dev/input/%s", ent->d_name);
-            int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-            if (fd >= 0) {
-                if (has_power_key(fd)) {
-                    fds[nfds].fd = fd;
-                    fds[nfds].events = POLLIN;
-                    nfds++;
-                } else {
-                    close(fd);
+    while (nfds == 0 && !g_shutdown_requested) {
+        DIR *dir = opendir("/dev/input");
+        if (dir) {
+            struct dirent *ent;
+            while ((ent = readdir(dir)) != NULL && nfds < 16) {
+                if (strncmp(ent->d_name, "event", 5) != 0) continue;
+                char path[PATH_MAX];
+                snprintf(path, sizeof(path), "/dev/input/%s", ent->d_name);
+                int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+                if (fd >= 0) {
+                    if (has_power_key(fd)) {
+                        fds[nfds].fd = fd;
+                        fds[nfds].events = POLLIN;
+                        nfds++;
+                    } else {
+                        close(fd);
+                    }
                 }
             }
+            closedir(dir);
         }
-        closedir(dir);
+        if (nfds == 0 && !g_shutdown_requested) {
+            usleep(500000);
+        }
     }
     if (nfds == 0) return NULL;
     while (!g_shutdown_requested) {
@@ -447,7 +480,14 @@ int main(int argc, char **argv) {
                 (void)mount("tmpfs", logs_dir, "tmpfs", 0, "size=64M,mode=0755");
             }
             if (!is_submount(cache_dir, state_dir)) {
-                (void)mount("tmpfs", cache_dir, "tmpfs", 0, "size=256M,mode=0755");
+                char cache_opts[128] = "size=256M,mode=0755";
+                struct passwd *pw = getpwnam("kiosk");
+                if (pw != NULL) {
+                    snprintf(cache_opts, sizeof(cache_opts),
+                             "size=256M,mode=0755,uid=%u,gid=%u",
+                             (unsigned)pw->pw_uid, (unsigned)pw->pw_gid);
+                }
+                (void)mount("tmpfs", cache_dir, "tmpfs", 0, cache_opts);
             }
         }
         snprintf(g_init_log_path, sizeof(g_init_log_path), "%.4000s/logs/init.log", state_dir);
@@ -505,18 +545,26 @@ int main(int argc, char **argv) {
 
     if (access(frame_path, R_OK) == 0 && access(splash_bin, X_OK) == 0) {
         char *splash_argv[] = {splash_bin, "--restore", frame_path, NULL};
-        (void)run_sync_cmd(splash_bin, splash_argv);
+        if (getpid() == 1 && !test_mode) {
+            (void)spawn_pinned(0, 2, -5, splash_bin, splash_argv);
+        } else {
+            (void)run_sync_cmd(splash_bin, splash_argv);
+        }
     }
 
-    /* Step 2: Track B on Physical Core 1 (CPUs 1, 3) */
+    /* Step 2: Prepare Track B binaries (CPUs 1, 3) */
     char proxy_bin[PATH_MAX + 64];
     char net_bin[PATH_MAX + 64];
     char zram_bin[PATH_MAX + 64];
     char usb_log_bin[PATH_MAX + 64];
+    char audio_bin[PATH_MAX + 64];
+    char optical_bin[PATH_MAX + 64];
     snprintf(proxy_bin, sizeof(proxy_bin), "%s/cache_proxy.py", bin_dir);
     snprintf(net_bin, sizeof(net_bin), "%s/5s-net-fast.sh", bin_dir);
     snprintf(zram_bin, sizeof(zram_bin), "%s/zram-setup.sh", bin_dir);
     snprintf(usb_log_bin, sizeof(usb_log_bin), "%s/5s-usb-log.sh", bin_dir);
+    snprintf(audio_bin, sizeof(audio_bin), "%s/5s-audio-init.sh", bin_dir);
+    snprintf(optical_bin, sizeof(optical_bin), "%s/5s-optical-init.sh", bin_dir);
 
     char state_arg[PATH_MAX];
     snprintf(state_arg, sizeof(state_arg), "%s", state_dir);
@@ -531,44 +579,17 @@ int main(int argc, char **argv) {
     }
 
     pid_t net_pid = -1;
-    if (access(net_bin, X_OK) == 0) {
-        char *net_argv[] = {net_bin, "--boot", "--state-dir", state_arg, NULL};
-        net_pid = spawn_pinned(1, 3, 10, net_bin, net_argv);
-        if (!test_mode) log_boot("5s-init: spawned 5s-net-fast.sh (pid=%d)", (int)net_pid);
-    }
-
     pid_t zram_pid = -1;
-    if (access(zram_bin, X_OK) == 0) {
-        char *zram_argv[] = {zram_bin, NULL};
-        zram_pid = spawn_pinned(1, 3, 5, zram_bin, zram_argv);
-        if (!test_mode) log_boot("5s-init: spawned zram-setup.sh (pid=%d)", (int)zram_pid);
-    }
-
-    char audio_bin[PATH_MAX + 64];
-    snprintf(audio_bin, sizeof(audio_bin), "%s/5s-audio-init.sh", bin_dir);
     pid_t audio_pid = -1;
-    if (access(audio_bin, X_OK) == 0) {
-        char *audio_argv[] = {audio_bin, NULL};
-        audio_pid = spawn_pinned(1, 3, 10, audio_bin, audio_argv);
-        if (!test_mode) log_boot("5s-init: spawned 5s-audio-init.sh (pid=%d)", (int)audio_pid);
-    }
-
-    char optical_bin[PATH_MAX + 64];
-    snprintf(optical_bin, sizeof(optical_bin), "%s/5s-optical-init.sh", bin_dir);
     pid_t optical_pid = -1;
-    if (access(optical_bin, X_OK) == 0) {
-        char *optical_argv[] = {optical_bin, NULL};
-        optical_pid = spawn_pinned(1, 3, 15, optical_bin, optical_argv);
-        if (!test_mode) log_boot("5s-init: spawned 5s-optical-init.sh (pid=%d)", (int)optical_pid);
-    }
-
     pid_t udev_pid = -1;
     pid_t tty2_pid = -1;
     int wdt_fd = -1;
     pthread_t pwr_tid;
     int pwr_tid_started = 0;
+    int deferred_started = 0;
+
     if (getpid() == 1 && !test_mode) {
-        udev_pid = spawn_udev_trigger_async();
         if (is_debug_tty_enabled(state_dir)) {
             tty2_pid = spawn_debug_tty2();
             log_boot("5s-init: debug tty2 enabled (pid=%d)", (int)tty2_pid);
@@ -579,6 +600,29 @@ int main(int argc, char **argv) {
         }
         if (pthread_create(&pwr_tid, NULL, power_button_thread, NULL) == 0) {
             pwr_tid_started = 1;
+        }
+    } else {
+        /* Test mode / non-PID1: start Track B immediately to preserve test contracts */
+        deferred_started = 1;
+        if (access(net_bin, X_OK) == 0) {
+            char *net_argv[] = {net_bin, "--boot", "--state-dir", state_arg, NULL};
+            net_pid = spawn_pinned(1, 3, 10, net_bin, net_argv);
+            if (!test_mode) log_boot("5s-init: spawned 5s-net-fast.sh (pid=%d)", (int)net_pid);
+        }
+        if (access(zram_bin, X_OK) == 0) {
+            char *zram_argv[] = {zram_bin, NULL};
+            zram_pid = spawn_pinned(1, 3, 5, zram_bin, zram_argv);
+            if (!test_mode) log_boot("5s-init: spawned zram-setup.sh (pid=%d)", (int)zram_pid);
+        }
+        if (access(audio_bin, X_OK) == 0) {
+            char *audio_argv[] = {audio_bin, NULL};
+            audio_pid = spawn_pinned(1, 3, 10, audio_bin, audio_argv);
+            if (!test_mode) log_boot("5s-init: spawned 5s-audio-init.sh (pid=%d)", (int)audio_pid);
+        }
+        if (access(optical_bin, X_OK) == 0) {
+            char *optical_argv[] = {optical_bin, NULL};
+            optical_pid = spawn_pinned(1, 3, 15, optical_bin, optical_argv);
+            if (!test_mode) log_boot("5s-init: spawned 5s-optical-init.sh (pid=%d)", (int)optical_pid);
         }
     }
 
@@ -597,6 +641,7 @@ int main(int argc, char **argv) {
 
     /* Supervisor loop until shutdown signal */
     struct timespec last_wdt_ping = g_boot_ts;
+    struct timespec last_wdt_retry = g_boot_ts;
     struct timespec last_bat_check = g_boot_ts;
     int browser_restarts = 0;
     time_t browser_window_start = g_boot_ts.tv_sec;
@@ -604,6 +649,36 @@ int main(int argc, char **argv) {
     time_t proxy_window_start = g_boot_ts.tv_sec;
 
     while (!g_shutdown_requested) {
+        if (!deferred_started && getpid() == 1 && !test_mode) {
+            int app_ready = (access("/run/5s-first-app-served", F_OK) == 0);
+            if (app_ready || elapsed_ms_since(&g_boot_ts) >= 5000L) {
+                deferred_started = 1;
+                log_boot("5s-init: starting deferred Track B (trigger=%s)",
+                         app_ready ? "first-app-served" : "5s-timeout");
+                udev_pid = spawn_udev_trigger_async();
+                if (access(net_bin, X_OK) == 0) {
+                    char *net_argv[] = {net_bin, "--boot", "--state-dir", state_arg, NULL};
+                    net_pid = spawn_pinned_prio(1, 3, 10, 1, net_bin, net_argv);
+                    log_boot("5s-init: spawned 5s-net-fast.sh (pid=%d)", (int)net_pid);
+                }
+                if (access(audio_bin, X_OK) == 0) {
+                    char *audio_argv[] = {audio_bin, NULL};
+                    audio_pid = spawn_pinned_prio(1, 3, 10, 1, audio_bin, audio_argv);
+                    log_boot("5s-init: spawned 5s-audio-init.sh (pid=%d)", (int)audio_pid);
+                }
+                if (access(zram_bin, X_OK) == 0) {
+                    char *zram_argv[] = {zram_bin, NULL};
+                    zram_pid = spawn_pinned_prio(1, 3, 5, 1, zram_bin, zram_argv);
+                    log_boot("5s-init: spawned zram-setup.sh (pid=%d)", (int)zram_pid);
+                }
+                if (access(optical_bin, X_OK) == 0) {
+                    char *optical_argv[] = {optical_bin, NULL};
+                    optical_pid = spawn_pinned_prio(1, 3, 15, 1, optical_bin, optical_argv);
+                    log_boot("5s-init: spawned 5s-optical-init.sh (pid=%d)", (int)optical_pid);
+                }
+            }
+        }
+
         int status = 0;
         pid_t exited = waitpid(-1, &status, WNOHANG);
         if (exited > 0) {
@@ -701,6 +776,13 @@ int main(int argc, char **argv) {
             if (wdt_fd >= 0 && (now.tv_sec - last_wdt_ping.tv_sec) >= 10) {
                 (void)ioctl(wdt_fd, WDIOC_KEEPALIVE, 0);
                 last_wdt_ping = now;
+            } else if (wdt_fd < 0 && (now.tv_sec - last_wdt_retry.tv_sec) >= 10) {
+                last_wdt_retry = now;
+                wdt_fd = open_hardware_watchdog();
+                if (wdt_fd >= 0) {
+                    log_boot("5s-init: hardware watchdog armed (60s timeout)");
+                    last_wdt_ping = now;
+                }
             }
             if ((now.tv_sec - last_bat_check.tv_sec) >= 30) {
                 last_bat_check = now;
@@ -723,19 +805,55 @@ int main(int argc, char **argv) {
         (void)run_sync_cmd(ckpt_bin, ckpt_argv);
     }
 
-    if (browser_pid > 0) kill(browser_pid, SIGTERM);
-    if (net_pid > 0) kill(net_pid, SIGTERM);
-    if (audio_pid > 0) kill(audio_pid, SIGTERM);
-    if (optical_pid > 0) kill(optical_pid, SIGTERM);
-    if (proxy_pid > 0) kill(proxy_pid, SIGTERM);
-    if (tty2_pid > 0) kill(tty2_pid, SIGTERM);
+    pid_t tracked[] = {browser_pid, net_pid, zram_pid, audio_pid, optical_pid, proxy_pid, udev_pid, tty2_pid};
+    for (size_t i = 0; i < sizeof(tracked) / sizeof(tracked[0]); i++) {
+        if (tracked[i] > 0) {
+            (void)kill(-tracked[i], SIGTERM);
+            (void)kill(tracked[i], SIGTERM);
+        }
+    }
+
+    if (getpid() == 1 && !test_mode && access("/usr/bin/udevadm", X_OK) == 0) {
+        char *udev_exit[] = {"/usr/bin/udevadm", "control", "--exit", NULL};
+        (void)run_sync_cmd("/usr/bin/udevadm", udev_exit);
+    }
+
+    /* Wait up to 1500ms for process groups to exit cleanly */
+    for (int i = 0; i < 75; i++) {
+        int alive = 0;
+        while (waitpid(-1, NULL, WNOHANG) > 0) {}
+        for (size_t j = 0; j < sizeof(tracked) / sizeof(tracked[0]); j++) {
+            if (tracked[j] > 0) {
+                if (kill(tracked[j], 0) == 0) {
+                    alive = 1;
+                } else {
+                    tracked[j] = -1;
+                }
+            }
+        }
+        if (!alive) break;
+        usleep(20000);
+    }
+
+    /* Force-kill any straggling process groups */
+    int any_straggler = 0;
+    for (size_t j = 0; j < sizeof(tracked) / sizeof(tracked[0]); j++) {
+        if (tracked[j] > 0) {
+            (void)kill(-tracked[j], SIGKILL);
+            (void)kill(tracked[j], SIGKILL);
+            any_straggler = 1;
+        }
+    }
+    if (any_straggler) {
+        for (int i = 0; i < 25; i++) {
+            while (waitpid(-1, NULL, WNOHANG) > 0) {}
+            usleep(20000);
+        }
+    }
 
     if (pwr_tid_started) {
         (void)pthread_join(pwr_tid, NULL);
     }
-
-    usleep(50000);
-    while (waitpid(-1, NULL, WNOHANG) > 0) {}
 
     if (!test_mode && access(usb_log_bin, X_OK) == 0) {
         char *sync_argv[] = {usb_log_bin, "--sync", NULL};
@@ -756,9 +874,21 @@ int main(int argc, char **argv) {
         if (do_reboot) {
             unlink(reb_path);
         }
+        char logs_dir[PATH_MAX + 32];
+        char cache_dir[PATH_MAX + 32];
+        snprintf(logs_dir, sizeof(logs_dir), "%.4000s/logs", state_dir);
+        snprintf(cache_dir, sizeof(cache_dir), "%.4000s/chromium_cache", state_dir);
         (void)umount("/boot/efi");
-        (void)mount(NULL, "/mnt/5s-backing", NULL, MS_REMOUNT | MS_RDONLY, NULL);
-        (void)mount(NULL, "/", NULL, MS_REMOUNT | MS_RDONLY, NULL);
+        (void)umount(cache_dir);
+        (void)umount(logs_dir);
+        if (access("/mnt/5s-backing", F_OK) == 0 && is_submount("/mnt/5s-backing", "/")) {
+            if (mount(NULL, "/mnt/5s-backing", NULL, MS_REMOUNT | MS_RDONLY, NULL) != 0) {
+                log_boot("5s-init: remount /mnt/5s-backing ro failed: %s", strerror(errno));
+            }
+        }
+        if (mount(NULL, "/", NULL, MS_REMOUNT | MS_RDONLY, NULL) != 0) {
+            log_boot("5s-init: remount / ro failed: %s", strerror(errno));
+        }
         sync();
         reboot(do_reboot ? RB_AUTOBOOT : RB_POWER_OFF);
     }

@@ -56,7 +56,7 @@ trap cleanup_mounts EXIT
 echo "2. Installing Intel AC-3165 Wi-Fi firmware, Gen8 VA-API driver, iwd, seatd, xwayland, cage, chromium, mpv/disc libs, and 5s-browser..."
 chroot "$ROOTFS" apt-get update
 DEBIAN_FRONTEND=noninteractive chroot "$ROOTFS" apt-get install -y --no-install-recommends \
-  firmware-iwlwifi intel-microcode wireless-regdb iproute2 i965-va-driver dbus iwd dhcpcd-base seatd xwayland cage chromium \
+  firmware-iwlwifi intel-microcode iucode-tool wireless-regdb iproute2 i965-va-driver dbus iwd dhcpcd-base seatd xwayland cage chromium \
   mpv libdvdnav4 libdvdread8 libbluray2 libaacs0 libbdplus0 eject alsa-utils
 if [[ "${ENABLE_LIBDVDCSS:-0}" == "1" ]]; then
   chroot "$ROOTFS" sh -c 'echo "libdvd-pkg libdvd-pkg/first-install note" | debconf-set-selections'

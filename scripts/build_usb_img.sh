@@ -78,7 +78,7 @@ EOF
   echo "2. Installing Intel AC-3165 Wi-Fi firmware, Gen8 VA-API, iwd, seatd, xwayland, cage, chromium, mpv/disc libs, and 5s-browser..."
   chroot "$STAGE_ROOTFS" apt-get update
   DEBIAN_FRONTEND=noninteractive chroot "$STAGE_ROOTFS" apt-get install -y --no-install-recommends \
-    firmware-iwlwifi intel-microcode wireless-regdb iproute2 i965-va-driver dbus iwd dhcpcd-base seatd xwayland cage chromium \
+    firmware-iwlwifi intel-microcode iucode-tool wireless-regdb iproute2 i965-va-driver dbus iwd dhcpcd-base seatd xwayland cage chromium \
     mpv libdvdnav4 libdvdread8 libbluray2 libaacs0 libbdplus0 eject alsa-utils
   if [[ "${ENABLE_LIBDVDCSS:-0}" == "1" ]]; then
     chroot "$STAGE_ROOTFS" sh -c 'echo "libdvd-pkg libdvd-pkg/first-install note" | debconf-set-selections'
@@ -138,7 +138,7 @@ GRUB_TIMEOUT_STYLE=hidden
 GRUB_RECORDFAIL_TIMEOUT=0
 GRUB_DISABLE_OS_PROBER=true
 GRUB_DISABLE_LINUX_UUID=true
-GRUB_CMDLINE_LINUX_DEFAULT="rootwait quiet loglevel=3 log_buf_len=4M rd.udev.log_level=3 mitigations=off intel_iommu=off initcall_blacklist=crb_acpi_driver_init usb-storage.delay_use=0 i915.fastboot=1 vt.global_cursor_default=0 libata.force=1.00:disable modprobe.blacklist=ahci,btusb,bluetooth,uvcvideo,pcspkr,hp_accel,lis3lv02d init=/opt/5s-browser/bin/5s-init"
+GRUB_CMDLINE_LINUX_DEFAULT="rootwait quiet loglevel=3 log_buf_len=4M rd.udev.log_level=3 mitigations=off intel_iommu=off initcall_blacklist=crb_acpi_driver_init usb-storage.delay_use=0 i915.fastboot=1 vt.global_cursor_default=0 libata.force=1.00:disable modprobe.blacklist=ahci,btusb,bluetooth,uvcvideo,pcspkr,hp_accel,lis3lv02d,i801_smbus,at24,intel_rapl_common,intel_rapl_msr,hp_wmi init=/opt/5s-browser/bin/5s-init"
 EOF
 
 mkdir -p "$STAGE_ROOTFS/etc/modprobe.d"
@@ -167,12 +167,14 @@ fi
 EOF
 chmod +x "$STAGE_ROOTFS/etc/initramfs-tools/scripts/init-top/00-5s-boot-mark"
 
-# Cap initramfs udevadm settle to 2s so a stalled non-boot device (e.g. optical/SATA/card reader)
-# cannot block USB root boot ("Timed out waiting for udev queue being empty")
+# Cap initramfs udevadm settle to 1s and trigger only boot-storage subsystems so non-boot devices
+# (webcam/BT/psmouse/card reader/optical) cannot delay USB root boot
 if [[ -f "$STAGE_ROOTFS/usr/share/initramfs-tools/scripts/init-top/udev" ]]; then
   cp "$STAGE_ROOTFS/usr/share/initramfs-tools/scripts/init-top/udev" \
      "$STAGE_ROOTFS/etc/initramfs-tools/scripts/init-top/udev"
-  sed -i 's/udevadm settle/udevadm settle --timeout=2/g' \
+  sed -i 's/udevadm settle/udevadm settle --timeout=1/g' \
+     "$STAGE_ROOTFS/etc/initramfs-tools/scripts/init-top/udev"
+  sed -i 's/udevadm trigger --type=devices --action=add/udevadm trigger --type=devices --action=add --subsystem-match=pci --subsystem-match=usb --subsystem-match=scsi --subsystem-match=block/g' \
      "$STAGE_ROOTFS/etc/initramfs-tools/scripts/init-top/udev"
   chmod +x "$STAGE_ROOTFS/etc/initramfs-tools/scripts/init-top/udev"
 fi
@@ -235,7 +237,8 @@ fi
 EOF
 chmod +x "$STAGE_ROOTFS/etc/initramfs-tools/scripts/local-bottom/5s-overlay"
 
-for mod in rc-core cec drm drm_kms_helper drm_display_helper drm_buddy ttm video i2c_algo_bit intel_gtt i915 xhci_pci xhci_hcd ehci_pci ehci_hcd usb_storage uas sd_mod scsi_mod rtsx_pci rtsx_pci_sdmmc mmc_block sdhci sdhci_pci ext4 crc32c_generic jbd2 mbcache hid usbhid hid_generic atkbd i8042 loop squashfs overlay zstd_decompress lz4_decompress; do
+# Load critical USB storage/ext4/SquashFS/OverlayFS modules first; drop unused ehci_* (xHCI-only on Broadwell-U)
+for mod in xhci_pci xhci_hcd usb_storage uas sd_mod scsi_mod ext4 crc32c_generic jbd2 mbcache loop squashfs overlay lz4_decompress atkbd i8042 hid usbhid hid_generic rtsx_pci rtsx_pci_sdmmc mmc_block rc-core cec drm drm_kms_helper drm_display_helper drm_buddy ttm video i2c_algo_bit intel_gtt i915; do
   if ! grep -qx "$mod" "$STAGE_ROOTFS/etc/initramfs-tools/modules" 2>/dev/null; then
     echo "$mod" >> "$STAGE_ROOTFS/etc/initramfs-tools/modules"
   fi

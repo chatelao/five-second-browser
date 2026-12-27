@@ -54,7 +54,10 @@ release_usb_log_dir() {
   if [[ "$MOCK_MODE" != "1" ]]; then
     sync 2>/dev/null || true
     if [[ "${_EFI_MOUNTED_BY_US:-0}" == "1" ]]; then
-      umount /boot/efi 2>/dev/null || true
+      if ! umount /boot/efi 2>/dev/null; then
+        sleep 0.1
+        umount /boot/efi 2>/dev/null || true
+      fi
       _EFI_MOUNTED_BY_US=0
     fi
   fi
@@ -76,13 +79,13 @@ usb_log() {
   local comp="${1:-general}"
   shift || true
   local msg="${*:-}"
-  mkdir -p "$LOCAL_LOG_DIR"
+  [[ -d "$LOCAL_LOG_DIR" ]] || mkdir -p "$LOCAL_LOG_DIR"
   local up="0.00"
   if [[ -r /proc/uptime ]]; then
     read -r up _ < /proc/uptime || up="0.00"
   fi
   local ts
-  ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "unknown")"
+  TZ=UTC printf -v ts '%(%Y-%m-%dT%H:%M:%SZ)T' -1 2>/dev/null || ts="unknown"
   local line="[${up}s] [${ts}] [${comp}] ${msg}"
   printf '%s\n' "$line" >> "$LOCAL_LOG_DIR/${comp}.log" 2>/dev/null || true
   printf '%s\n' "$line" >> "$LOCAL_LOG_DIR/boot-timeline.log" 2>/dev/null || true
@@ -121,6 +124,22 @@ capture_pre_init_timing() {
 }
 
 sync_usb_logs() {
+  local lock_file="/run/5s-usb-log.lock"
+  if [[ "$MOCK_MODE" == "1" || ! -w /run ]]; then
+    mkdir -p "$LOCAL_LOG_DIR"
+    lock_file="$LOCAL_LOG_DIR/.usb-log.lock"
+  fi
+  if command -v flock >/dev/null 2>&1; then
+    (
+      flock -w 5 9 || exit 0
+      _sync_usb_logs_unlocked
+    ) 9>"$lock_file"
+  else
+    _sync_usb_logs_unlocked
+  fi
+}
+
+_sync_usb_logs_unlocked() {
   ensure_usb_log_dir
   local udir
   udir="$(_resolve_usb_log_dir)"
@@ -140,8 +159,10 @@ sync_usb_logs() {
     if command -v dmesg >/dev/null 2>&1; then
       dmesg > "$LOCAL_LOG_DIR/kernel-dmesg.log" 2>/dev/null || true
     fi
+    local snap_ts
+    TZ=UTC printf -v snap_ts '%(%Y-%m-%dT%H:%M:%SZ)T' -1 2>/dev/null || snap_ts="unknown"
     {
-      echo "=== 5s-browser system snapshot ($(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)) ==="
+      echo "=== 5s-browser system snapshot (${snap_ts}) ==="
       echo "uptime: $(cat /proc/uptime 2>/dev/null || true)"
       echo "uname: $(uname -a 2>/dev/null || true)"
       echo "--- memory ---"

@@ -72,9 +72,38 @@ class ProxyState:
         self._init_db()
         self._init_profiles()
         self.disc_manager = DiscManager(state_dir=self.state_dir)
-        if self.get_features()["disc"]:
-            self.disc_manager.start_monitor(self.broadcast_disc)
+        self._disc_monitor_started = False
+        self._first_app_marked = False
         self.log_proxy("info", f"cache_proxy started (port={port}, online={online}, state_dir={state_dir})")
+
+    def ensure_disc_monitor(self) -> None:
+        if self._disc_monitor_started:
+            return
+        with self.lock:
+            if self._disc_monitor_started:
+                return
+            if not self.get_features()["disc"]:
+                return
+            self._disc_monitor_started = True
+        self.disc_manager.start_monitor(self.broadcast_disc)
+
+    def mark_first_app_served(self) -> None:
+        if self._first_app_marked:
+            return
+        self._first_app_marked = True
+        if os.environ.get("MOCK_MODE", "0") == "1":
+            return
+        try:
+            if os.path.isfile("/run/5s-boot-marks") and os.access("/run", os.W_OK):
+                with open("/run/5s-first-app-served", "w", encoding="utf-8") as f:
+                    f.write("1\n")
+                if os.path.isfile("/proc/uptime"):
+                    with open("/proc/uptime", "r", encoding="utf-8") as uf:
+                        up = uf.read().strip().split()[0]
+                    with open("/run/5s-boot-marks", "a", encoding="utf-8") as mf:
+                        mf.write(f"first_app_served_uptime={up}\n")
+        except OSError:
+            pass
 
     def _write_log(self, filename: str, level: str, msg: str) -> None:
         ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -1471,6 +1500,7 @@ def make_handler(state: ProxyState):
                 qs = urllib.parse.parse_qs(parsed.query)
                 tab = qs.get("tab", [""])[0]
                 self._send(200, "text/html; charset=utf-8", render_app_html(state, requested_tab=tab), "HIT")
+                state.mark_first_app_served()
                 return
 
             if parsed.path in ("/diag", "/__5s__/diag"):
@@ -1494,6 +1524,7 @@ def make_handler(state: ProxyState):
                     ).encode("utf-8")
                     self._send(200, "application/json", payload)
                     return
+                state.ensure_disc_monitor()
                 payload = json.dumps(state.disc_manager.probe()).encode("utf-8")
                 self._send(200, "application/json", payload)
                 return

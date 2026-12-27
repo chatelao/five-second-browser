@@ -30,15 +30,35 @@ fi
 
 usb_log "optical" "starting optical init (sleep 15s so Track A & Wi-Fi/DHCP finish cleanly)"
 
+# Give Track A (Cage + Chromium) and Wi-Fi/DHCP a clean 15s head start before probing AHCI/SATA
+sleep 15
+
+# Check features.json after delay so 5s-net-fast.sh has imported wifi.txt
 if [[ -f "$STATE_DIR/features.json" ]] && grep -q '"disc"[[:space:]]*:[[:space:]]*false' "$STATE_DIR/features.json" 2>/dev/null; then
   usb_log "optical" "disc feature disabled in features.json; skipping ahci/sr_mod"
   exit 0
 fi
 
-# Give Track A (Cage + Chromium) and Wi-Fi/DHCP a clean 15s head start before probing AHCI/SATA
-sleep 15
+# Run modprobe ahci asynchronously only if not already loaded (on internal SATA SSD it is already loaded at t=0)
+if [[ ! -d /sys/module/ahci ]]; then
+  if modprobe ahci 2>/dev/null & then
+    usb_log "optical" "modprobe ahci started asynchronously"
+  fi
+fi
 
-# Load optical & filesystem modules first so sr_mod binds immediately when ahci probes ata2
+# Load optical modules only if an optical device or ATAPI target is detected
+for _ in $(seq 1 40); do
+  if [[ -e "$OPTICAL_DEV" ]]; then
+    break
+  fi
+  sleep 0.1
+done
+
+if [[ ! -e "$OPTICAL_DEV" ]]; then
+  usb_log "optical" "no optical device detected ($OPTICAL_DEV); skipping sr_mod/cdrom/sg/udf/isofs"
+  exit 0
+fi
+
 for mod in sr_mod cdrom sg udf isofs; do
   if modprobe "$mod" 2>/dev/null; then
     usb_log "optical" "modprobe $mod: ok"
@@ -47,29 +67,12 @@ for mod in sr_mod cdrom sg udf isofs; do
   fi
 done
 
-# Run modprobe ahci asynchronously so a slow/failing internal SATA port cannot stall init
-if modprobe ahci 2>/dev/null & then
-  usb_log "optical" "modprobe ahci started asynchronously"
-fi
-
-# Wait briefly for /dev/sr0 to appear on ata2
-for _ in $(seq 1 40); do
-  if [[ -e "$OPTICAL_DEV" ]]; then
-    break
-  fi
-  sleep 0.1
-done
-
-# Ensure udev populates /dev/sr0 properties for disc_manager.py
+# Ensure udev populates /dev/sr0 properties only (avoid global block device storm)
 if command -v udevadm >/dev/null 2>&1; then
-  udevadm trigger --subsystem-match=block --action=add 2>/dev/null || true
+  udevadm trigger --subsystem-match=block --name-match=sr0 --action=add 2>/dev/null || true
 fi
 
-if [[ -e "$OPTICAL_DEV" ]]; then
-  usb_log "optical" "optical device present: $OPTICAL_DEV"
-else
-  usb_log "optical" "optical device not found yet: $OPTICAL_DEV"
-fi
+usb_log "optical" "optical device present: $OPTICAL_DEV"
 
 # Sync optional Blu-ray AACS KEYDB.cfg and DVD libdvdcss.so.2 from FAT32 EFI partition if present
 EFI_MOUNTED_BY_US=0
