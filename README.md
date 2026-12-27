@@ -70,6 +70,49 @@ flowchart LR
     end
 ```
 
+### Detailed Boot Order, Major Kernel Modules & Time Budget
+
+The exact boot sequence below lists the major kernel modules loaded in initramfs (`COMPRESS=lz4`, `COMPRESSLEVEL=1`, `MODULES=list`) and the **design target** duration for each stage (actual per-boot timestamps are recorded to `logs/current/boot-timeline.log` via `/run/5s-boot-marks` on the FAT32 EFI partition):
+
+```mermaid
+flowchart TD
+    S0["1. Firmware POST + UEFI/BIOS Boot<br/>HP InsydeH2O F.77 (Legacy OFF, POST Delay 0s)<br/>Target: ~0.0 – 0.8 s (800 ms)"]
+    S1["2. GRUB2 Bootloader<br/>GRUB_TIMEOUT=0, hidden menu, i915.fastboot=1<br/>Loads vmlinuz-6.1 + LZ4 initrd.img<br/>Target: ~0.8 – 1.1 s (300 ms)"]
+    S2["3. Linux Kernel + initramfs (init-top)<br/>00-5s-boot-mark + udevadm settle --timeout=1<br/>Target: ~1.1 – 1.4 s (300 ms)"]
+    S3_USB["4a. USB/SD Modules (build_usb_img.sh)<br/>Storage: xhci_pci, xhci_hcd, usb_storage, uas, sd_mod, scsi_mod<br/>FS: ext4, crc32c_generic, jbd2, mbcache, loop, squashfs, overlay, lz4_decompress<br/>Input/SD: atkbd, i8042, hid, usbhid, hid_generic, rtsx_pci, rtsx_pci_sdmmc, mmc_block<br/>GPU: rc-core, cec, drm, drm_kms_helper, drm_display_helper, drm_buddy, ttm, video, i2c_algo_bit, intel_gtt, i915<br/>Target: ~1.4 – 1.7 s (300 ms)"]
+    S3_SSD["4b. Internal SATA SSD Modules (iso-autoinstall.sh)<br/>Storage: ahci, libahci, libata, sd_mod, scsi_mod<br/>FS: ext4, crc32c_generic, jbd2, mbcache<br/>Input/GPU: atkbd, i8042, i915<br/>Target: ~1.4 – 1.6 s (200 ms)"]
+    S4["5. Root Mount & OverlayFS (local-bottom/5s-overlay)<br/>USB/SD: mount rootfs.squashfs (ro) + overlay (rw)<br/>SSD: mount ext4 LABEL=5s-root directly<br/>Target: ~1.7 – 1.8 s (100 ms)"]
+    S5["6. 5s-init (PID 1) + Instant Splash<br/>Mounts proc/sys/dev/run, arms 60s watchdog<br/>5s-fb-splash mmap()s 1600x900 last_frame.fb -> /dev/fb0<br/>Target: ~1.8 – 2.0 s (200 ms — Visual Ready)"]
+    S6A["7a. Track A — Core 0 (CPUs 0, 2, nice -10)<br/>seatd + setpriv (kiosk) + cage + Xwayland + Chromium<br/>VA-API (i965-va-driver) + V8 bytecode cache<br/>Target: ~2.0 – 4.8 s (2,800 ms — Interactive)"]
+    S6B["7b. Track B (immediate) — Core 1 (CPUs 1, 3)<br/>cache_proxy.py (127.0.0.1:8555, SQLite WAL)<br/>Serves cached /app & assets offline in <5 ms<br/>Target: ~1.9 – 2.2 s (starts in parallel)"]
+    S7["8. Deferred Track B Trigger<br/>Waits for /run/5s-first-app-served OR 5,000 ms timeout<br/>Prevents udev/Wi-Fi/disc from starving first paint"]
+    S8["9. Background Services — Core 1 (CPUs 1, 3)<br/>async udev trigger + 5s-net-fast.sh (iwlwifi/iwlmvm, iwd, dhcpcd)<br/>5s-audio-init.sh (ALSA PCH) + zram-setup.sh (1024M LZ4)<br/>5s-optical-init.sh (/dev/sr* DVD/BD probe)<br/>Target: ~3.5 – 6.0 s+ (parallel, non-blocking)"]
+    S9["10. Live Delta Sync<br/>POST /__5s__/net-online -> SSE /__5s__/events<br/>Status pill: Cached -> Live<br/>Target: ~4.5 – 6.5 s+"]
+
+    S0 --> S1 --> S2
+    S2 --> S3_USB --> S4
+    S2 --> S3_SSD --> S4
+    S4 --> S5
+    S5 --> S6A --> S7
+    S5 --> S6B --> S7
+    S7 --> S8 --> S9
+```
+
+| Stage | Cumulative Target | Stage Duration | Key Modules / Binaries Loaded | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| **1. Firmware POST** | `0.0 – 0.8 s` | ~800 ms | InsydeH2O UEFI `F.77` | Fastest with Legacy Support `Disabled` and POST Hotkey Delay `0 sec` in `F10` BIOS. |
+| **2. Bootloader** | `0.8 – 1.1 s` | ~300 ms | GRUB2 (`BOOTX64.EFI` / `i386-pc`), `vmlinuz`, `initrd.img` | `GRUB_TIMEOUT=0`, hidden menu, `intel_iommu=off`, `i915.fastboot=1`. |
+| **3. Kernel + udev** | `1.1 – 1.4 s` | ~300 ms | `00-5s-boot-mark`, `udevadm settle --timeout=1` | Boot-storage subsystems only (`pci`, `usb`, `scsi`, `block`) on USB/SD images. |
+| **4. Storage / GPU Modules** | `1.4 – 1.7 s` | ~200–300 ms | USB/SD: `xhci_pci`, `usb_storage`, `uas`, `squashfs`, `overlay`, `rtsx_pci_sdmmc`, `i915` chain<br/>SSD: `ahci`, `libahci`, `libata`, `ext4`, `i915` | Unused modules pruned by `trim_rootfs.sh`. `libata.force=1.00:disable` is USB/SD-only. |
+| **5. Root Mount** | `1.7 – 1.8 s` | ~100 ms | `5s-overlay` (`local-bottom`) | USB/SD mounts `rootfs.squashfs` + writable `overlay`; SSD mounts ext4 directly. |
+| **6. PID 1 + Splash** | `1.8 – 2.0 s` | ~200 ms | `5s-init`, `5s-fb-splash` | **Visual ready:** `mmap()`s `5,760,000` bytes (`1600×900`) into `/dev/fb0`. |
+| **7. Cache Proxy (Track B)** | `1.9 – 2.2 s` | ~300 ms | `cache_proxy.py` (`CPUs 1, 3`) | Runs in parallel; serves `/app` and SQLite WAL cache in `< 5 ms`. |
+| **8. UI Launch (Track A)** | `2.0 – 4.8 s` | ~2,800 ms | `seatd`, `cage`, `Xwayland`, `chromium` (`CPUs 0, 2`) | **Interactive ready:** hardware VA-API (`i965-va-driver`) + V8 bytecode cache. |
+| **9. Deferred Background** | `3.5 – 6.0 s+` | Async | `iwlwifi`/`iwlmvm`, `iwd`, `dhcpcd`, ALSA, `zram0`, `5s-optical-init.sh` | Triggered by `/run/5s-first-app-served` or `5,000 ms` fallback timeout. |
+| **10. Live Sync** | `4.5 – 6.5 s+` | Async | `POST /__5s__/net-online` → SSE `/__5s__/events` | Patches live Gmail/YouTube updates without blocking or reloading the UI. |
+
+> **Measuring real boot times:** Every boot writes exact kernel uptime markers (`initramfs_top_uptime`, `initramfs_overlay_start_uptime`, `initramfs_overlay_done_uptime`, `5s-init` milestones) to **`logs/current/boot-timeline.log`** on the FAT32 `5S-USB-EFI` / `5S-EFI` partition. Actual timings depend on USB stick / SSD speed and Wi-Fi association time.
+
 ---
 
 ## Complete Feature List
