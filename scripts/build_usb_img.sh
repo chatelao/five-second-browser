@@ -50,7 +50,7 @@ if [[ -n "$BASE_ROOTFS" && -d "$BASE_ROOTFS/opt/5s-browser" ]]; then
   mount --bind /dev "$STAGE_ROOTFS/dev"
   mount --bind /proc "$STAGE_ROOTFS/proc"
   mount --bind /sys "$STAGE_ROOTFS/sys"
-  DEBIAN_FRONTEND=noninteractive chroot "$STAGE_ROOTFS" apt-get purge -y --auto-remove \
+  DEBIAN_FRONTEND=noninteractive INITRD=No chroot "$STAGE_ROOTFS" apt-get purge -y --auto-remove \
     live-boot live-boot-initramfs-tools squashfs-tools parted 2>/dev/null || true
   chroot "$STAGE_ROOTFS" apt-get clean
 else
@@ -77,19 +77,19 @@ EOF
 
   echo "2. Installing Intel AC-3165 Wi-Fi firmware, Gen8 VA-API, iwd, seatd, xwayland, cage, chromium, mpv/disc libs, and 5s-browser..."
   chroot "$STAGE_ROOTFS" apt-get update
-  DEBIAN_FRONTEND=noninteractive chroot "$STAGE_ROOTFS" apt-get install -y --no-install-recommends \
+  DEBIAN_FRONTEND=noninteractive INITRD=No chroot "$STAGE_ROOTFS" apt-get install -y --no-install-recommends \
     firmware-iwlwifi intel-microcode iucode-tool wireless-regdb iproute2 i965-va-driver dbus iwd dhcpcd-base seatd xwayland cage chromium \
     mpv libdvdnav4 libdvdread8 libbluray2 libaacs0 libbdplus0 eject alsa-utils
   if [[ "${ENABLE_LIBDVDCSS:-0}" == "1" ]]; then
     chroot "$STAGE_ROOTFS" sh -c 'echo "libdvd-pkg libdvd-pkg/first-install note" | debconf-set-selections'
     chroot "$STAGE_ROOTFS" sh -c 'echo "libdvd-pkg libdvd-pkg/build boolean true" | debconf-set-selections'
     chroot "$STAGE_ROOTFS" sh -c 'echo "libdvd-pkg libdvd-pkg/post-invoke_hook-install boolean false" | debconf-set-selections'
-    DEBIAN_FRONTEND=noninteractive chroot "$STAGE_ROOTFS" apt-get install -y --no-install-recommends libdvd-pkg
-    DEBIAN_FRONTEND=noninteractive chroot "$STAGE_ROOTFS" dpkg-reconfigure -f noninteractive libdvd-pkg
+    DEBIAN_FRONTEND=noninteractive INITRD=No chroot "$STAGE_ROOTFS" apt-get install -y --no-install-recommends libdvd-pkg
+    DEBIAN_FRONTEND=noninteractive INITRD=No chroot "$STAGE_ROOTFS" dpkg-reconfigure -f noninteractive libdvd-pkg
     mkdir -p "$STAGE_ROOTFS/tmp/libdvdcss-keep"
     cp -a "$STAGE_ROOTFS"/usr/lib/x86_64-linux-gnu/libdvdcss.so.2* "$STAGE_ROOTFS/tmp/libdvdcss-keep/"
-    DEBIAN_FRONTEND=noninteractive chroot "$STAGE_ROOTFS" apt-get purge -y libdvd-pkg
-    DEBIAN_FRONTEND=noninteractive chroot "$STAGE_ROOTFS" apt-get autoremove -y --purge
+    DEBIAN_FRONTEND=noninteractive INITRD=No chroot "$STAGE_ROOTFS" apt-get purge -y libdvd-pkg
+    DEBIAN_FRONTEND=noninteractive INITRD=No chroot "$STAGE_ROOTFS" apt-get autoremove -y --purge
     cp -a "$STAGE_ROOTFS"/tmp/libdvdcss-keep/libdvdcss.so.2* "$STAGE_ROOTFS/usr/lib/x86_64-linux-gnu/"
     rm -rf "$STAGE_ROOTFS/tmp/libdvdcss-keep" "$STAGE_ROOTFS/usr/src/libdvd-pkg"
     chroot "$STAGE_ROOTFS" ldconfig
