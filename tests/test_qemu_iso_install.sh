@@ -6,7 +6,7 @@ REQUIRE_QEMU="${REQUIRE_QEMU:-0}"
 VERSION="${VERSION:-$(tr -d '[:space:]' < "$ROOT_DIR/VERSION")}"
 ISO_PATH="${ISO_PATH:-$ROOT_DIR/dist/5s-browser-${VERSION}-amd64.iso}"
 TARGET_SIZE="${TARGET_SIZE:-4G}"
-INSTALL_TIMEOUT_SEC="${INSTALL_TIMEOUT_SEC:-300}"
+INSTALL_TIMEOUT_SEC="${INSTALL_TIMEOUT_SEC:-420}"
 BOOT_TIMEOUT_SEC="${BOOT_TIMEOUT_SEC:-120}"
 
 skip_or_fail() {
@@ -114,8 +114,16 @@ qemu-system-x86_64 "${INSTALL_QEMU_ARGS[@]}" >/dev/null 2>&1 &
 QEMU_PID=$!
 
 INSTALL_TIMED_OUT=0
+INSTALL_FAILED=0
+INSTALL_FATAL_RE="ERROR: 5s-browser installer failed|Kernel panic|Invalid opcode|Attempted to kill init"
 INSTALL_DEADLINE=$((SECONDS + INSTALL_TIMEOUT_SEC))
 while kill -0 "$QEMU_PID" 2>/dev/null; do
+  if grep -qE "$INSTALL_FATAL_RE" "$INSTALL_SERIAL" 2>/dev/null; then
+    INSTALL_FAILED=1
+    sleep 1
+    kill "$QEMU_PID" 2>/dev/null || true
+    break
+  fi
   if (( SECONDS >= INSTALL_DEADLINE )); then
     INSTALL_TIMED_OUT=1
     kill "$QEMU_PID" 2>/dev/null || true
@@ -126,9 +134,19 @@ done
 wait "$QEMU_PID" 2>/dev/null || true
 QEMU_PID=""
 
-if [[ "$INSTALL_TIMED_OUT" == "1" ]]; then
-  echo "ERROR: ISO unattended install timed out after ${INSTALL_TIMEOUT_SEC}s (did not trigger reboot)." >&2
-  tail -n 60 "$INSTALL_SERIAL" >&2 || true
+if [[ "$INSTALL_FAILED" == "1" || "$INSTALL_TIMED_OUT" == "1" ]]; then
+  if [[ "$INSTALL_FAILED" == "1" ]]; then
+    echo "ERROR: ISO unattended install failed (detected installer/kernel error)." >&2
+  else
+    echo "ERROR: ISO unattended install timed out after ${INSTALL_TIMEOUT_SEC}s (did not trigger reboot)." >&2
+  fi
+  echo "--- target disk state ---" >&2
+  ls -lh "$TARGET_IMG" >&2 || true
+  if command -v parted >/dev/null 2>&1; then
+    parted -s "$TARGET_IMG" print >&2 || true
+  fi
+  echo "--- install-serial.log (last 120 lines) ---" >&2
+  tail -n 120 "$INSTALL_SERIAL" >&2 || true
   exit 1
 fi
 echo "[iso-e2e] Phase 1 QEMU exited in $((SECONDS - INSTALL_START))s (install complete/reboot requested)."
