@@ -1,0 +1,280 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REQUIRE_QEMU="${REQUIRE_QEMU:-0}"
+VERSION="${VERSION:-$(tr -d '[:space:]' < "$ROOT_DIR/VERSION")}"
+ISO_PATH="${ISO_PATH:-$ROOT_DIR/dist/5s-browser-${VERSION}-amd64.iso}"
+TARGET_SIZE="${TARGET_SIZE:-4G}"
+INSTALL_TIMEOUT_SEC="${INSTALL_TIMEOUT_SEC:-300}"
+BOOT_TIMEOUT_SEC="${BOOT_TIMEOUT_SEC:-120}"
+
+skip_or_fail() {
+  local msg="$1"
+  if [[ "$REQUIRE_QEMU" == "1" ]]; then
+    echo "ERROR: $msg" >&2
+    exit 1
+  fi
+  echo "SKIP: $msg"
+  exit 0
+}
+
+for cmd in qemu-system-x86_64 losetup mount umount truncate; do
+  if ! command -v "$cmd" >/dev/null 2>&1; then
+    skip_or_fail "$cmd not installed; skipping ISO install + reboot E2E test"
+  fi
+done
+
+if [[ "$(id -u)" -ne 0 ]]; then
+  skip_or_fail "Installed disk loop-mount inspection requires root (run under sudo in CI/release)"
+fi
+
+if [[ ! -f "$ISO_PATH" ]]; then
+  skip_or_fail "ISO $ISO_PATH not found; build it with scripts/build_iso.sh first"
+fi
+
+OVMF_CODE=""
+for candidate in \
+  /usr/share/OVMF/OVMF_CODE_4M.fd \
+  /usr/share/OVMF/OVMF_CODE.fd \
+  /usr/share/ovmf/OVMF.fd; do
+  if [[ -f "$candidate" ]]; then
+    OVMF_CODE="$candidate"
+    break
+  fi
+done
+if [[ -z "$OVMF_CODE" ]]; then
+  skip_or_fail "OVMF firmware not found; skipping ISO install + reboot E2E test"
+fi
+
+OVMF_VARS=""
+for candidate in \
+  /usr/share/OVMF/OVMF_VARS_4M.fd \
+  /usr/share/OVMF/OVMF_VARS.fd; do
+  if [[ -f "$candidate" ]]; then
+    OVMF_VARS="$candidate"
+    break
+  fi
+done
+
+WORK_DIR="$(mktemp -d /tmp/5s-qemu-iso-XXXXXX)"
+TARGET_IMG="$WORK_DIR/target-ssd.img"
+MNT_DIR="$WORK_DIR/mnt"
+INSTALL_SERIAL="$WORK_DIR/install-serial.log"
+BOOT_SERIAL="$WORK_DIR/boot-serial.log"
+LOOP_DEV=""
+QEMU_PID=""
+
+cleanup() {
+  if [[ -n "$QEMU_PID" ]] && kill -0 "$QEMU_PID" 2>/dev/null; then
+    kill "$QEMU_PID" 2>/dev/null || true
+    wait "$QEMU_PID" 2>/dev/null || true
+  fi
+  umount "$MNT_DIR/boot/efi" 2>/dev/null || true
+  umount "$MNT_DIR" 2>/dev/null || true
+  if [[ -n "$LOOP_DEV" ]]; then
+    losetup -d "$LOOP_DEV" 2>/dev/null || true
+  fi
+  rm -rf "$WORK_DIR"
+}
+trap cleanup EXIT
+
+echo "[iso-e2e] Creating blank ${TARGET_SIZE} virtual SATA SSD..."
+truncate -s "$TARGET_SIZE" "$TARGET_IMG"
+mkdir -p "$MNT_DIR"
+
+# Phase 1: Boot the live ISO under OVMF UEFI and let iso-autoinstall.sh install to the blank SATA SSD.
+# With -no-reboot, QEMU exits automatically when iso-autoinstall.sh finishes and runs "reboot -f".
+INSTALL_QEMU_ARGS=(
+  -machine q35
+  -cpu "qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt,-avx,-avx2"
+  -smp 4
+  -m 4096
+  -vga virtio
+  -display none
+  -net none
+  -serial "file:${INSTALL_SERIAL}"
+  -no-reboot
+  -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}"
+  -drive "id=ssd,if=none,format=raw,file=${TARGET_IMG}"
+  -device "ide-hd,bus=ide.0,drive=ssd,bootindex=2"
+  -drive "id=liveiso,if=none,format=raw,readonly=on,file=${ISO_PATH}"
+  -device "ide-cd,bus=ide.1,drive=liveiso,bootindex=1"
+)
+
+if [[ -n "$OVMF_VARS" ]]; then
+  cp "$OVMF_VARS" "$WORK_DIR/OVMF_VARS_install.fd"
+  INSTALL_QEMU_ARGS+=(-drive "if=pflash,format=raw,file=${WORK_DIR}/OVMF_VARS_install.fd")
+fi
+
+echo "[iso-e2e] Phase 1: Booting $ISO_PATH for unattended install (timeout ${INSTALL_TIMEOUT_SEC}s)..."
+: > "$INSTALL_SERIAL"
+INSTALL_START=$SECONDS
+qemu-system-x86_64 "${INSTALL_QEMU_ARGS[@]}" >/dev/null 2>&1 &
+QEMU_PID=$!
+
+INSTALL_TIMED_OUT=0
+INSTALL_DEADLINE=$((SECONDS + INSTALL_TIMEOUT_SEC))
+while kill -0 "$QEMU_PID" 2>/dev/null; do
+  if (( SECONDS >= INSTALL_DEADLINE )); then
+    INSTALL_TIMED_OUT=1
+    kill "$QEMU_PID" 2>/dev/null || true
+    break
+  fi
+  sleep 2
+done
+wait "$QEMU_PID" 2>/dev/null || true
+QEMU_PID=""
+
+if [[ "$INSTALL_TIMED_OUT" == "1" ]]; then
+  echo "ERROR: ISO unattended install timed out after ${INSTALL_TIMEOUT_SEC}s (did not trigger reboot)." >&2
+  tail -n 60 "$INSTALL_SERIAL" >&2 || true
+  exit 1
+fi
+echo "[iso-e2e] Phase 1 QEMU exited in $((SECONDS - INSTALL_START))s (install complete/reboot requested)."
+
+# Verify installed partition layout & files on the target SSD image
+LOOP_DEV="$(losetup --find --show --partscan "$TARGET_IMG")"
+EFI_PART="${LOOP_DEV}p1"
+ROOT_PART="${LOOP_DEV}p2"
+for _ in $(seq 1 20); do
+  [[ -b "$ROOT_PART" ]] && break
+  partprobe "$LOOP_DEV" 2>/dev/null || true
+  sleep 0.2
+done
+
+if [[ ! -b "$EFI_PART" || ! -b "$ROOT_PART" ]]; then
+  echo "ERROR: Expected EFI (${EFI_PART}) and root (${ROOT_PART}) partitions on installed SSD image" >&2
+  tail -n 60 "$INSTALL_SERIAL" >&2 || true
+  exit 1
+fi
+
+mount "$ROOT_PART" "$MNT_DIR"
+mkdir -p "$MNT_DIR/boot/efi"
+mount "$EFI_PART" "$MNT_DIR/boot/efi"
+
+for required in \
+  "$MNT_DIR/boot/efi/EFI/BOOT/BOOTX64.EFI" \
+  "$MNT_DIR/boot/grub/grub.cfg" \
+  "$MNT_DIR/etc/fstab" \
+  "$MNT_DIR/opt/5s-browser/bin/5s-init" \
+  "$MNT_DIR/opt/5s-browser/bin/5s-browser-launch.sh" \
+  "$MNT_DIR/usr/bin/cage" \
+  "$MNT_DIR/usr/bin/Xwayland"; do
+  if [[ ! -e "$required" ]]; then
+    echo "ERROR: Missing ${required#"$MNT_DIR"} on installed SSD image" >&2
+    exit 1
+  fi
+done
+
+if [[ -e "$MNT_DIR/etc/systemd/system/multi-user.target.wants/5s-autoinstall.service" || \
+      -e "$MNT_DIR/etc/systemd/system/5s-autoinstall.service" ]]; then
+  echo "ERROR: 5s-autoinstall.service was not removed from installed SSD image" >&2
+  exit 1
+fi
+
+if ! grep -q "LABEL=5s-root" "$MNT_DIR/etc/fstab" || ! grep -q "LABEL=5S-EFI" "$MNT_DIR/etc/fstab"; then
+  echo "ERROR: /etc/fstab on installed SSD missing expected LABEL=5s-root / LABEL=5S-EFI entries" >&2
+  cat "$MNT_DIR/etc/fstab" >&2 || true
+  exit 1
+fi
+
+if ! grep -q "init=/opt/5s-browser/bin/5s-init" "$MNT_DIR/boot/grub/grub.cfg"; then
+  echo "ERROR: Installed grub.cfg missing init=/opt/5s-browser/bin/5s-init" >&2
+  cat "$MNT_DIR/boot/grub/grub.cfg" >&2 || true
+  exit 1
+fi
+
+echo "[iso-e2e] Installed SSD layout verified (EFI, root, fstab, GRUB, autoinstall hook removed)."
+
+# Enable serial console logging and software renderer fallback ONLY for the Phase 2 QEMU boot check
+sed -i -E 's/(quiet )?loglevel=[0-7]/loglevel=7 console=ttyS0,115200/g' "$MNT_DIR/boot/grub/grub.cfg"
+# shellcheck disable=SC2016
+sed -i '/export LIBSEAT_BACKEND=/a export WLR_RENDERER=pixman\nexport WLR_RENDERER_ALLOW_SOFTWARE=1\nmodprobe i915 2>&1 | while IFS= read -r line; do log_msg "modprobe i915: $line"; done || true' \
+  "$MNT_DIR/opt/5s-browser/bin/5s-browser-launch.sh"
+sync
+
+umount "$MNT_DIR/boot/efi"
+umount "$MNT_DIR"
+losetup -d "$LOOP_DEV"
+LOOP_DEV=""
+
+# Phase 2: Cold-boot the installed SATA SSD with the ISO removed and a fresh OVMF NVRAM
+BOOT_QEMU_ARGS=(
+  -machine q35
+  -cpu "qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt,-avx,-avx2"
+  -smp 4
+  -m 4096
+  -vga virtio
+  -display none
+  -net none
+  -serial "file:${BOOT_SERIAL}"
+  -no-reboot
+  -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}"
+  -drive "id=ssd,if=none,format=raw,file=${TARGET_IMG}"
+  -device "ide-hd,bus=ide.0,drive=ssd,bootindex=1"
+)
+
+if [[ -n "$OVMF_VARS" ]]; then
+  cp "$OVMF_VARS" "$WORK_DIR/OVMF_VARS_boot.fd"
+  BOOT_QEMU_ARGS+=(-drive "if=pflash,format=raw,file=${WORK_DIR}/OVMF_VARS_boot.fd")
+fi
+
+echo "[iso-e2e] Phase 2: Rebooting installed SATA SSD without ISO (timeout ${BOOT_TIMEOUT_SEC}s)..."
+: > "$BOOT_SERIAL"
+qemu-system-x86_64 "${BOOT_QEMU_ARGS[@]}" >/dev/null 2>&1 &
+QEMU_PID=$!
+
+DEADLINE=$((SECONDS + BOOT_TIMEOUT_SEC))
+BOOTED_KERNEL=0
+RAN_ZRAM_INIT=0
+STARTED_BROWSER=0
+VERIFIED_BROWSER=0
+
+FATAL_RE="Kernel panic|Invalid opcode|Attempted to kill init|Gave up waiting for root file system device|XDG_RUNTIME_DIR is not set|5s-init: browser (exited|killed)|Unable to create the wlroots backend|Unable to drop root|Cannot find Xwayland|Cannot create XWayland server|Unknown symbol in module"
+
+while (( SECONDS < DEADLINE )); do
+  if ! kill -0 "$QEMU_PID" 2>/dev/null; then
+    break
+  fi
+  if grep -qE "$FATAL_RE" "$BOOT_SERIAL" 2>/dev/null; then
+    echo "ERROR: Fatal kernel/PID 1/browser/module failure detected on reboot from installed SSD:" >&2
+    tail -n 80 "$BOOT_SERIAL" >&2 || true
+    exit 1
+  fi
+  if grep -q "init=/opt/5s-browser/bin/5s-init" "$BOOT_SERIAL" 2>/dev/null; then
+    BOOTED_KERNEL=1
+  fi
+  if grep -qE "zram0: (detected capacity change|configured)|Adding .* swap on /dev/zram0" "$BOOT_SERIAL" 2>/dev/null; then
+    RAN_ZRAM_INIT=1
+  fi
+  if [[ "$VERIFIED_BROWSER" == "0" ]] && grep -q "5s-browser: starting Cage + Chromium" "$BOOT_SERIAL" 2>/dev/null; then
+    STARTED_BROWSER=1
+    sleep 10
+    if grep -qE "$FATAL_RE" "$BOOT_SERIAL" 2>/dev/null; then
+      echo "ERROR: Fatal browser/wlroots/module failure detected after launch on reboot:" >&2
+      tail -n 80 "$BOOT_SERIAL" >&2 || true
+      exit 1
+    fi
+    VERIFIED_BROWSER=1
+    if grep -qE "zram0: (detected capacity change|configured)|Adding .* swap on /dev/zram0" "$BOOT_SERIAL" 2>/dev/null; then
+      RAN_ZRAM_INIT=1
+    fi
+  fi
+  if [[ "$BOOTED_KERNEL" == "1" && "$RAN_ZRAM_INIT" == "1" && "$VERIFIED_BROWSER" == "1" ]]; then
+    break
+  fi
+  sleep 1
+done
+
+kill "$QEMU_PID" 2>/dev/null || true
+wait "$QEMU_PID" 2>/dev/null || true
+QEMU_PID=""
+
+if [[ "$BOOTED_KERNEL" != "1" || "$RAN_ZRAM_INIT" != "1" || "$STARTED_BROWSER" != "1" ]]; then
+  echo "ERROR: Installed SSD reboot verification timed out (BOOTED_KERNEL=$BOOTED_KERNEL RAN_ZRAM_INIT=$RAN_ZRAM_INIT STARTED_BROWSER=$STARTED_BROWSER)" >&2
+  tail -n 80 "$BOOT_SERIAL" >&2 || true
+  exit 1
+fi
+
+echo "PASS: ISO unattended install + OVMF UEFI reboot E2E test passed (ISO -> SSD install -> GRUB2 -> kernel -> 5s-init -> zram0 -> browser on Pentium 3825U -avx,-avx2)."
