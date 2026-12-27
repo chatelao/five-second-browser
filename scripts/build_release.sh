@@ -76,12 +76,14 @@ cp "$ROOT_DIR/src/config/asound-5s.conf" "$DEB_ROOT/opt/5s-browser/config/asound
 mkdir -p "$DEB_ROOT/etc/chromium/policies/managed"
 cp "$ROOT_DIR/src/config/chromium-policy.json" "$DEB_ROOT/etc/chromium/policies/managed/5s-family.json"
 chmod 0644 "$DEB_ROOT/etc/chromium/policies/managed/5s-family.json"
-cp "$ROOT_DIR/VERSION" "$DEB_ROOT/opt/5s-browser/VERSION"
+printf '%s\n' "$VERSION" > "$DEB_ROOT/opt/5s-browser/VERSION"
 chmod 0644 "$DEB_ROOT/opt/5s-browser/VERSION"
-cp "$ROOT_DIR/HOWTO.md" "$DEB_ROOT/usr/share/doc/5s-browser/HOWTO.md"
+sed -E "s/5s-browser-[0-9]+\.[0-9]+\.[0-9]+/5s-browser-${VERSION}/g; s/5s-browser_[0-9]+\.[0-9]+\.[0-9]+/5s-browser_${VERSION}/g" \
+  "$ROOT_DIR/HOWTO.md" > "$DEB_ROOT/usr/share/doc/5s-browser/HOWTO.md"
+chmod 0644 "$DEB_ROOT/usr/share/doc/5s-browser/HOWTO.md"
 
 dpkg-deb --root-owner-group --build "$DEB_ROOT" "$DIST_DIR/$DEB_NAME"
-cp "$ROOT_DIR/HOWTO.md" "$DIST_DIR/HOWTO.md"
+cp "$DEB_ROOT/usr/share/doc/5s-browser/HOWTO.md" "$DIST_DIR/HOWTO.md"
 
 (
   cd "$DIST_DIR"
