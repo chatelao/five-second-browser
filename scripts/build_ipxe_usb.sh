@@ -14,7 +14,7 @@ EFI_OUT="$DIST_DIR/5s-browser-ipxe.efi"
 IMG_RAW="$WORK_DIR/5s-browser-ipxe-usb-amd64.img"
 IMG_XZ="$DIST_DIR/5s-browser-ipxe-usb-amd64.img.xz"
 FAT_IMG="$WORK_DIR/esp.fat32"
-IMG_SIZE_MB="${IPXE_IMG_SIZE_MB:-32}"
+IMG_SIZE_MB="${IPXE_IMG_SIZE_MB:-64}"
 
 mkdir -p "$DIST_DIR" "$WORK_DIR"
 
@@ -103,7 +103,7 @@ mcopy -i "$FAT_IMG" "$WIFI_TMPL" ::/wifi.txt
 
 truncate -s "${IMG_SIZE_MB}M" "$IMG_RAW"
 parted -s "$IMG_RAW" mklabel msdos
-parted -s "$IMG_RAW" mkpart primary fat32 1MiB "${IMG_SIZE_MB}MiB"
+parted -s "$IMG_RAW" mkpart primary fat32 1MiB 100%
 parted -s "$IMG_RAW" set 1 esp on
 dd if="$FAT_IMG" of="$IMG_RAW" bs=1M seek=1 conv=notrunc status=none
 
