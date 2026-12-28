@@ -77,9 +77,10 @@ usb_log "optical" "optical device present: $OPTICAL_DEV"
 # Sync optional Blu-ray AACS KEYDB.cfg and DVD libdvdcss.so.2 from FAT32 EFI partition if present
 EFI_MOUNTED_BY_US=0
 if [[ ! -f /boot/efi/KEYDB.cfg && ! -f /boot/efi/libdvdcss.so.2 ]] && ! mountpoint -q /boot/efi 2>/dev/null && \
-   [[ -e /dev/disk/by-label/5S-USB-EFI || -e /dev/disk/by-label/5S-EFI ]]; then
+   [[ -e /dev/disk/by-label/5S-IPXE-EFI || -e /dev/disk/by-label/5S-USB-EFI || -e /dev/disk/by-label/5S-EFI ]]; then
   mkdir -p /boot/efi
-  if mount -o ro /dev/disk/by-label/5S-USB-EFI /boot/efi 2>/dev/null || \
+  if mount -o ro /dev/disk/by-label/5S-IPXE-EFI /boot/efi 2>/dev/null || \
+     mount -o ro /dev/disk/by-label/5S-USB-EFI /boot/efi 2>/dev/null || \
      mount -o ro /dev/disk/by-label/5S-EFI /boot/efi 2>/dev/null; then
     EFI_MOUNTED_BY_US=1
   fi

@@ -31,7 +31,9 @@ ensure_usb_log_dir() {
   if [[ "$MOCK_MODE" != "1" && "$udir" == /boot/efi* ]]; then
     if ! mountpoint -q /boot/efi 2>/dev/null; then
       local efi_dev=""
-      if [[ -e /dev/disk/by-label/5S-USB-EFI ]]; then
+      if [[ -e /dev/disk/by-label/5S-IPXE-EFI ]]; then
+        efi_dev="/dev/disk/by-label/5S-IPXE-EFI"
+      elif [[ -e /dev/disk/by-label/5S-USB-EFI ]]; then
         efi_dev="/dev/disk/by-label/5S-USB-EFI"
       elif [[ -e /dev/disk/by-label/5S-EFI ]]; then
         efi_dev="/dev/disk/by-label/5S-EFI"
