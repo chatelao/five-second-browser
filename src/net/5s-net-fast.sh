@@ -370,6 +370,22 @@ EOF
   ) 9>/run/5s-iwd.lock
 }
 
+is_wifi_associated() {
+  local iface="$1"
+  local st_out="$2"
+  if printf '%s\n' "$st_out" | grep -qiE 'State[[:space:]]+connected'; then
+    return 0
+  fi
+  # iwd stays in "State connecting" while waiting for its built-in DHCP client even after L2 association
+  if printf '%s\n' "$st_out" | grep -qiE 'Connected network[[:space:]]+\S'; then
+    if [[ "$(cat "/sys/class/net/${iface}/carrier" 2>/dev/null || echo 0)" == "1" ]] || \
+       printf '%s\n' "$st_out" | grep -qiE 'State[[:space:]]+connecting'; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
 scan_and_connect_wifi() {
   local iface="$1"
   local target_ssid="$2"
@@ -388,7 +404,7 @@ scan_and_connect_wifi() {
   local st_out=""
   for _ in $(seq 1 25); do
     st_out="$(iwctl station "$iface" show 2>&1 || true)"
-    if printf '%s\n' "$st_out" | grep -qiE 'State[[:space:]]+connected'; then
+    if is_wifi_associated "$iface" "$st_out"; then
       usb_log "network" "NETWORK_FOUND=yes (ssid='$target_ssid' iface='$iface' autoconnect=1)"
       usb_log "network" "WIFI_ASSOCIATED=yes (ssid='$target_ssid' iface='$iface')"
       printf '%s\n' "$st_out" >> "$LOCAL_LOG_DIR/network.log" 2>/dev/null || true
@@ -421,7 +437,7 @@ scan_and_connect_wifi() {
   local assoc_ok=0
   for _ in $(seq 1 60); do
     st_out="$(iwctl station "$iface" show 2>&1 || true)"
-    if printf '%s\n' "$st_out" | grep -qiE 'State[[:space:]]+connected'; then
+    if is_wifi_associated "$iface" "$st_out"; then
       assoc_ok=1
       break
     fi
@@ -512,6 +528,54 @@ sync_clock_background() {
   ) >/dev/null 2>&1 &
 }
 
+start_late_online_monitor() {
+  local iface="$1"
+  local ssid="$2"
+  if [[ "$MOCK_MODE" == "1" ]]; then
+    return 0
+  fi
+  if [[ -f /run/5s-net-watch.pid ]]; then
+    local _wpid
+    _wpid="$(cat /run/5s-net-watch.pid 2>/dev/null || true)"
+    if [[ -n "$_wpid" ]] && kill -0 "$_wpid" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  (
+    echo "${BASHPID:-$$}" > /run/5s-net-watch.pid 2>/dev/null || true
+    trap 'rm -f /run/5s-net-watch.pid; exit 0' TERM INT
+    local _dhcp_tried=0
+    local _i _ip _gw
+    for _i in $(seq 1 120); do
+      _ip="$(ip -4 -o addr show dev "$iface" 2>/dev/null | awk 'NR==1{print $4}' || true)"
+      _gw="$(ip -4 route show default dev "$iface" 2>/dev/null | awk 'NR==1{print $3}' || true)"
+      if [[ -n "$_ip" && -n "$_gw" ]]; then
+        if [[ ! -s /etc/resolv.conf ]] || grep -q "127.0.0.53" /etc/resolv.conf 2>/dev/null; then
+          rm -f /etc/resolv.conf 2>/dev/null || true
+          printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > /etc/resolv.conf 2>/dev/null || true
+        fi
+        usb_log "network" "CONNECTION_ESTABLISHED=yes (ssid='$ssid' ip='$_ip' gw='$_gw' internet=ok late_monitor=1)"
+        notify_proxy_online "true" "$ssid" "$_ip" "$_gw" "true" ""
+        cat > "$NET_DIR/last_lease.env" <<EOF
+WLAN_IF=${iface}
+CACHED_IP=${_ip}
+CACHED_GW=${_gw}
+CACHED_SSID=${ssid}
+EOF
+        sync_clock_background
+        break
+      fi
+      if [[ "$_i" -ge 5 && "$_dhcp_tried" -eq 0 && "$(cat "/sys/class/net/${iface}/carrier" 2>/dev/null || echo 0)" == "1" ]] && command -v dhcpcd >/dev/null 2>&1; then
+        _dhcp_tried=1
+        usb_log "network" "late monitor: carrier up on $iface without IP; starting dhcpcd fallback"
+        dhcpcd -4 -q --noarp --nohook lookup-hostname "$iface" >> "$LOCAL_LOG_DIR/dhcpcd.log" 2>&1 &
+      fi
+      sleep 1
+    done
+    rm -f /run/5s-net-watch.pid 2>/dev/null || true
+  ) >/dev/null 2>&1 &
+}
+
 do_boot() {
   usb_log "network" "boot network sequence started (mock=$MOCK_MODE)"
   merge_hosts_cache
@@ -561,10 +625,13 @@ do_boot() {
   fi
 
   if scan_and_connect_wifi "$WLAN_IF" "$CACHED_SSID"; then
-    wait_for_ip_and_internet "$WLAN_IF" "$CACHED_SSID" || true
+    if ! wait_for_ip_and_internet "$WLAN_IF" "$CACHED_SSID"; then
+      start_late_online_monitor "$WLAN_IF" "$CACHED_SSID"
+    fi
   else
     usb_log "network" "CONNECTION_ESTABLISHED=no (ssid='$CACHED_SSID' reason=wifi_association_failed)"
     notify_proxy_online "false" "$CACHED_SSID" "" "" "false" "Wi-Fi association failed for $CACHED_SSID"
+    start_late_online_monitor "$WLAN_IF" "$CACHED_SSID"
   fi
 }
 
