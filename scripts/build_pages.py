@@ -261,6 +261,24 @@ def main() -> None:
         (OUT / out_name).write_text(page_html, encoding="utf-8")
         print(f"Generated {OUT / out_name} ({len(page_html)} bytes)")
 
+    netboot_dir = OUT / "netboot"
+    netboot_dir.mkdir(parents=True, exist_ok=True)
+    boot_ipxe = """#!ipxe
+set base https://github.com/chatelao/five-second-browser/releases/latest/download
+
+echo === 5s-browser netboot (latest effective image, non-installer) ===
+echo Fetching vmlinuz, initrd.img, and rootfs.squashfs from:
+echo   ${base}
+
+imgfree
+kernel ${base}/5s-browser-netboot-vmlinuz initrd=5s-browser-netboot-initrd.img initrd=rootfs.squashfs boot=5snet 5s_netboot=1 ro quiet loglevel=3 log_buf_len=4M rd.udev.log_level=3 mitigations=off intel_iommu=off initcall_blacklist=crb_acpi_driver_init usb-storage.delay_use=0 i915.fastboot=1 vt.global_cursor_default=0 libata.force=1.00:disable modprobe.blacklist=ahci,btusb,bluetooth,uvcvideo,pcspkr,hp_accel,lis3lv02d,i801_smbus,at24,intel_rapl_common,intel_rapl_msr,hp_wmi init=/opt/5s-browser/bin/5s-init
+initrd --name 5s-browser-netboot-initrd.img ${base}/5s-browser-netboot-initrd.img
+initrd --name rootfs.squashfs ${base}/5s-browser-netboot-rootfs.squashfs
+boot
+"""
+    (netboot_dir / "boot.ipxe").write_text(boot_ipxe, encoding="utf-8")
+    print(f"Generated {netboot_dir / 'boot.ipxe'} ({len(boot_ipxe)} bytes)")
+
 
 if __name__ == "__main__":
     main()

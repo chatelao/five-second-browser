@@ -237,6 +237,42 @@ fi
 EOF
 chmod +x "$STAGE_ROOTFS/etc/initramfs-tools/scripts/local-bottom/5s-overlay"
 
+# Support iPXE RAM netboot (boot=5snet): mount /rootfs.squashfs from initrd + writable tmpfs overlay
+cat > "$STAGE_ROOTFS/etc/initramfs-tools/scripts/5snet" <<'EOF'
+#!/bin/sh
+mountroot() {
+  modprobe loop 2>/dev/null || true
+  modprobe squashfs 2>/dev/null || true
+  modprobe overlay 2>/dev/null || true
+
+  if [ ! -f /rootfs.squashfs ]; then
+    echo "5snet: /rootfs.squashfs not found in initramfs!" >&2
+    return 1
+  fi
+
+  mkdir -p /run/5s-backing /run/5s-ro
+  mount -n -t tmpfs -o mode=0755 tmpfs /run/5s-backing || return 1
+  mkdir -p /run/5s-backing/overlay/upper /run/5s-backing/overlay/work
+
+  if ! mount -n -t squashfs -o loop,ro /rootfs.squashfs /run/5s-ro; then
+    echo "5snet: failed to mount /rootfs.squashfs" >&2
+    return 1
+  fi
+
+  if ! mount -n -t overlay overlay \
+    -o "lowerdir=/run/5s-ro,upperdir=/run/5s-backing/overlay/upper,workdir=/run/5s-backing/overlay/work" \
+    "${rootmnt}"; then
+    echo "5snet: failed to mount overlay root" >&2
+    return 1
+  fi
+}
+
+mount_premount() { :; }
+mount_top() { :; }
+mount_bottom() { :; }
+EOF
+chmod +x "$STAGE_ROOTFS/etc/initramfs-tools/scripts/5snet"
+
 # Load critical USB storage/ext4/SquashFS/OverlayFS modules first; drop unused ehci_* (xHCI-only on Broadwell-U)
 for mod in xhci_pci xhci_hcd usb_storage uas sd_mod scsi_mod ext4 crc32c_generic jbd2 mbcache loop squashfs overlay lz4_decompress atkbd i8042 hid usbhid hid_generic rtsx_pci rtsx_pci_sdmmc mmc_block rc-core cec drm drm_kms_helper drm_display_helper drm_buddy ttm video i2c_algo_bit intel_gtt i915; do
   if ! grep -qx "$mod" "$STAGE_ROOTFS/etc/initramfs-tools/modules" 2>/dev/null; then
@@ -256,6 +292,15 @@ elif mksquashfs "$STAGE_ROOTFS" "$SQFS_FILE" -e boot -comp zstd -Xcompression-le
   true
 else
   mksquashfs "$STAGE_ROOTFS" "$SQFS_FILE" -e boot -comp xz -noappend
+fi
+
+VMLINUZ_NET="$(find "$STAGE_ROOTFS/boot" -maxdepth 1 -name 'vmlinuz-*' | sort | tail -n 1)"
+INITRD_NET="$(find "$STAGE_ROOTFS/boot" -maxdepth 1 -name 'initrd.img-*' | sort | tail -n 1)"
+if [[ -n "$VMLINUZ_NET" && -n "$INITRD_NET" ]]; then
+  cp -f "$VMLINUZ_NET" "$ROOT_DIR/dist/5s-browser-netboot-vmlinuz"
+  cp -f "$INITRD_NET" "$ROOT_DIR/dist/5s-browser-netboot-initrd.img"
+  cp -f "$SQFS_FILE" "$ROOT_DIR/dist/5s-browser-netboot-rootfs.squashfs"
+  echo "Exported netboot assets to $ROOT_DIR/dist/5s-browser-netboot-*"
 fi
 
 if [[ "$IMG_SIZE_MB" == "auto" ]]; then

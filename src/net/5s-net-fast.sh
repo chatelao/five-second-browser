@@ -199,7 +199,9 @@ import_external_wifi_config() {
   local efi_mounted_by_us=0
   if [[ "$MOCK_MODE" != "1" && -z "$wifi_file" ]]; then
     local efi_dev=""
-    if [[ -e /dev/disk/by-label/5S-USB-EFI ]]; then
+    if [[ -e /dev/disk/by-label/5S-IPXE-EFI ]]; then
+      efi_dev="/dev/disk/by-label/5S-IPXE-EFI"
+    elif [[ -e /dev/disk/by-label/5S-USB-EFI ]]; then
       efi_dev="/dev/disk/by-label/5S-USB-EFI"
     elif [[ -e /dev/disk/by-label/5S-EFI ]]; then
       efi_dev="/dev/disk/by-label/5S-EFI"
