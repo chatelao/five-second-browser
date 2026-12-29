@@ -128,19 +128,24 @@ merge_hosts_cache() {
   [[ -f "$hosts_cache" ]] || return 0
   cp "$hosts_cache" "$NET_DIR/active_hosts"
 
-  if [[ "$MOCK_MODE" != "1" && "$(id -u)" == "0" && -w /etc/hosts ]]; then
+  if [[ "$MOCK_MODE" != "1" && "$(id -u)" == "0" && -w /etc ]]; then
     local tmp_hosts
     tmp_hosts="$(mktemp)"
-    awk '
-      /^# BEGIN 5S-CACHE$/ { skip=1; next }
-      /^# END 5S-CACHE$/ { skip=0; next }
-      !skip { print }
-    ' /etc/hosts > "$tmp_hosts"
+    if [[ -f /etc/hosts ]]; then
+      awk '
+        /^# BEGIN 5S-CACHE$/ { skip=1; next }
+        /^# END 5S-CACHE$/ { skip=0; next }
+        !skip { print }
+      ' /etc/hosts > "$tmp_hosts"
+    else
+      printf '127.0.0.1\tlocalhost 5s-browser\n::1\t\tlocalhost\n' > "$tmp_hosts"
+    fi
     {
       echo "# BEGIN 5S-CACHE"
       cat "$hosts_cache"
       echo "# END 5S-CACHE"
     } >> "$tmp_hosts"
+    chmod 0644 "$tmp_hosts"
     mv "$tmp_hosts" /etc/hosts
   fi
 }
@@ -437,19 +442,24 @@ PYEOF
 
   if [[ -n "$ip" ]]; then
     usb_log "network" "mDNS resolved ${host} -> ${ip}"
-    if [[ "$(id -u)" == "0" && -w /etc/hosts ]]; then
+    if [[ "$(id -u)" == "0" && -w /etc ]]; then
       local tmp_hosts
       tmp_hosts="$(mktemp)"
-      awk '
-        /^# BEGIN 5S-MDNS$/ { skip=1; next }
-        /^# END 5S-MDNS$/ { skip=0; next }
-        !skip { print }
-      ' /etc/hosts > "$tmp_hosts"
+      if [[ -f /etc/hosts ]]; then
+        awk '
+          /^# BEGIN 5S-MDNS$/ { skip=1; next }
+          /^# END 5S-MDNS$/ { skip=0; next }
+          !skip { print }
+        ' /etc/hosts > "$tmp_hosts"
+      else
+        printf '127.0.0.1\tlocalhost 5s-browser\n::1\t\tlocalhost\n' > "$tmp_hosts"
+      fi
       {
         echo "# BEGIN 5S-MDNS"
         echo "${ip} ${host}"
         echo "# END 5S-MDNS"
       } >> "$tmp_hosts"
+      chmod 0644 "$tmp_hosts"
       mv "$tmp_hosts" /etc/hosts
     fi
   else

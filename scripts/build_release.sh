@@ -50,6 +50,10 @@ if id -u kiosk >/dev/null 2>&1; then
     getent group "$grp" >/dev/null 2>&1 && usermod -aG "$grp" kiosk || true
   done
 fi
+if [ ! -f /etc/hosts ]; then
+  printf '127.0.0.1\tlocalhost 5s-browser\n::1\t\tlocalhost\n' > /etc/hosts
+  chmod 0644 /etc/hosts
+fi
 EOF
 chmod 0755 "$DEB_ROOT/DEBIAN/postinst"
 
