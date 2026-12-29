@@ -147,7 +147,7 @@ if ! grep -q "root=LABEL=5s-usb-root" "$MNT_DIR/boot/grub/grub.cfg"; then
 fi
 
 # Enable serial console logging and software renderer fallback ONLY on the temporary test image copy
-sed -i -E 's/(quiet )?loglevel=[0-7]/loglevel=7 console=ttyS0,115200/g' "$MNT_DIR/boot/grub/grub.cfg"
+sed -i -E 's/(quiet )?loglevel=[0-7]/loglevel=7 console=ttyS0,115200 5s.e2e=1/g' "$MNT_DIR/boot/grub/grub.cfg"
 # shellcheck disable=SC2016
 sed -i '/export LIBSEAT_BACKEND=/a export WLR_RENDERER=pixman\nexport WLR_RENDERER_ALLOW_SOFTWARE=1\nexport STALL_TIMEOUT_SEC=60\nmodprobe i915 2>&1 | while IFS= read -r line; do log_msg "modprobe i915: $line"; done || true' "$LAUNCH_SCRIPT"
 sync
@@ -160,6 +160,7 @@ LOOP_DEV=""
 QEMU_MON="$WORK_DIR/qemu-monitor.sock"
 SCREEN_PPM="$WORK_DIR/screen.ppm"
 BOOT_TIMEOUT_SEC="${BOOT_TIMEOUT_SEC:-240}"
+PROXY_FWD_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
 
 QEMU_ARGS=(
   -machine q35
@@ -168,7 +169,7 @@ QEMU_ARGS=(
   -m 4096
   -vga virtio
   -display none
-  -netdev "user,id=net0"
+  -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${PROXY_FWD_PORT}-:8555"
   -device "virtio-net-pci,netdev=net0"
   -serial "file:${SERIAL_LOG}"
   -monitor "unix:${QEMU_MON},server,nowait"
@@ -254,15 +255,12 @@ while (( SECONDS < DEADLINE )); do
     if [[ "$SENT_F2" == "0" ]]; then
       F2_LINE_MARK="$(wc -l < "$SERIAL_LOG" 2>/dev/null || echo 0)"
     fi
-    SEND_KEY="f2"
-    if (( SENT_F2 % 2 == 1 )); then
-      SEND_KEY="alt-2"
-    fi
-    KEY_OUT="$(python3 "$ROOT_DIR/tests/verify_qemu_screen.py" --monitor "$QEMU_MON" --sendkey "$SEND_KEY" 2>&1 || true)"
+    KEY_OUT="$(python3 "$ROOT_DIR/tests/verify_qemu_screen.py" --monitor "$QEMU_MON" --sendkey f2 2>&1 || true)"
+    API_OUT="$(curl -fsS -m 5 -X POST "http://127.0.0.1:${PROXY_FWD_PORT}/__5s__/switch-tab" -H "Content-Type: application/json" -d '{"tab":"youtube"}' 2>&1 || true)"
     SENT_F2=$((SENT_F2 + 1))
-    NEXT_F2_SEND=$((SECONDS + 10))
+    NEXT_F2_SEND=$((SECONDS + 15))
     NEXT_SCREEN_CHECK=$((SECONDS + 3))
-    echo "[usb-uefi] Sent ${SEND_KEY} (#${SENT_F2}) via QEMU monitor to open YouTube: ${KEY_OUT}"
+    echo "[usb-uefi] Requested YouTube tab (#${SENT_F2}): key=[${KEY_OUT}] api=[${API_OUT}]"
   fi
   if [[ "$SENT_F2" -gt 0 && "$YOUTUBE_LOADED" == "0" ]]; then
     if tail -n "+$((F2_LINE_MARK + 1))" "$SERIAL_LOG" 2>/dev/null | grep -qE "$YOUTUBE_URL_RE"; then

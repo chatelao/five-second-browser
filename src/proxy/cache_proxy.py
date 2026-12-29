@@ -1863,8 +1863,17 @@ def main():
     with open(ui_path, "r", encoding="utf-8") as f:
         ui_js = f.read()
 
+    bind_host = args.host
+    if bind_host == "127.0.0.1" and os.environ.get("MOCK_MODE", "0") != "1":
+        try:
+            with open("/proc/cmdline", "r", encoding="utf-8") as cf:
+                if " 5s.e2e=1 " in f" {cf.read().strip()} ":
+                    bind_host = "0.0.0.0"
+        except OSError:
+            pass
+
     state = ProxyState(args.state_dir, online=not args.offline, ui_js=ui_js, port=args.port)
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(state))
+    server = ThreadingHTTPServer((bind_host, args.port), make_handler(state))
     try:
         server.serve_forever()
     except KeyboardInterrupt:
