@@ -576,6 +576,68 @@ EOF
   ) >/dev/null 2>&1 &
 }
 
+try_wired_ethernet() {
+  if command -v modprobe >/dev/null 2>&1; then
+    modprobe virtio_net 2>/dev/null || true
+    modprobe r8169 2>/dev/null || true
+  fi
+  local eth_if=""
+  for _ in $(seq 1 15); do
+    for p in /sys/class/net/*; do
+      [[ -e "$p" ]] || continue
+      local n="${p##*/}"
+      case "$n" in
+        lo|wl*) continue ;;
+        eth*|en*)
+          eth_if="$n"
+          break 2
+          ;;
+      esac
+    done
+    sleep 0.1
+  done
+  [[ -n "$eth_if" ]] || return 1
+
+  ip link set "$eth_if" up 2>/dev/null || true
+  local carrier="0"
+  for _ in $(seq 1 15); do
+    carrier="$(cat "/sys/class/net/${eth_if}/carrier" 2>/dev/null || echo 0)"
+    [[ "$carrier" == "1" ]] && break
+    sleep 0.1
+  done
+  if [[ "$carrier" != "1" ]]; then
+    return 1
+  fi
+
+  usb_log "network" "wired Ethernet link up on $eth_if; requesting DHCP..."
+  if command -v dhcpcd >/dev/null 2>&1; then
+    dhcpcd -4 -q --noarp --nohook lookup-hostname "$eth_if" >> "$LOCAL_LOG_DIR/dhcpcd.log" 2>&1 &
+  fi
+
+  local cur_ip=""
+  local cur_gw=""
+  for _ in $(seq 1 60); do
+    cur_ip="$(ip -4 -o addr show dev "$eth_if" 2>/dev/null | awk 'NR==1{print $4}' || true)"
+    cur_gw="$(ip -4 route show default dev "$eth_if" 2>/dev/null | awk 'NR==1{print $3}' || true)"
+    if [[ -n "$cur_ip" && -n "$cur_gw" ]]; then
+      break
+    fi
+    sleep 0.2
+  done
+  if [[ -z "$cur_ip" || -z "$cur_gw" ]]; then
+    return 1
+  fi
+
+  if [[ ! -s /etc/resolv.conf ]] || grep -q "127.0.0.53" /etc/resolv.conf 2>/dev/null; then
+    rm -f /etc/resolv.conf 2>/dev/null || true
+    printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > /etc/resolv.conf 2>/dev/null || true
+  fi
+  usb_log "network" "CONNECTION_ESTABLISHED=yes (ssid='Ethernet' iface='$eth_if' ip='$cur_ip' gw='$cur_gw' internet=ok)"
+  notify_proxy_online "true" "Ethernet" "$cur_ip" "$cur_gw" "true" ""
+  sync_clock_background
+  return 0
+}
+
 do_boot() {
   usb_log "network" "boot network sequence started (mock=$MOCK_MODE)"
   merge_hosts_cache
@@ -595,6 +657,10 @@ do_boot() {
     usb_log "network" "NETWORK_FOUND=yes (ssid='$mock_ssid' mock=1)"
     usb_log "network" "CONNECTION_ESTABLISHED=yes (ssid='$mock_ssid' ip='${CACHED_IP:-192.168.1.42/24}' gw='${CACHED_GW:-192.168.1.1}' internet=ok mock=1)"
     notify_proxy_online "true" "$mock_ssid" "${CACHED_IP:-192.168.1.42/24}" "${CACHED_GW:-192.168.1.1}" "true" ""
+    return 0
+  fi
+
+  if try_wired_ethernet; then
     return 0
   fi
 

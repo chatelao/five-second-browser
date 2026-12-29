@@ -7,7 +7,7 @@ VERSION="${VERSION:-$(tr -d '[:space:]' < "$ROOT_DIR/VERSION")}"
 ISO_PATH="${ISO_PATH:-$ROOT_DIR/dist/5s-browser-${VERSION}-amd64.iso}"
 TARGET_SIZE="${TARGET_SIZE:-4G}"
 INSTALL_TIMEOUT_SEC="${INSTALL_TIMEOUT_SEC:-420}"
-BOOT_TIMEOUT_SEC="${BOOT_TIMEOUT_SEC:-180}"
+BOOT_TIMEOUT_SEC="${BOOT_TIMEOUT_SEC:-240}"
 
 skip_or_fail() {
   local msg="$1"
@@ -228,7 +228,8 @@ BOOT_QEMU_ARGS=(
   -m 4096
   -vga virtio
   -display none
-  -net none
+  -netdev user,id=net0
+  -device virtio-net-pci,netdev=net0
   -serial "file:${BOOT_SERIAL}"
   -monitor "unix:${BOOT_QEMU_MON},server,nowait"
   -no-reboot
@@ -250,13 +251,23 @@ QEMU_PID=$!
 DEADLINE=$((SECONDS + BOOT_TIMEOUT_SEC))
 BOOTED_KERNEL=0
 RAN_ZRAM_INIT=0
+NET_ONLINE=0
 STARTED_BROWSER=0
 FIRST_APP_SERVED=0
-VERIFIED_SCREEN=0
+GMAIL_LOADED=0
+GMAIL_SCREEN_OK=0
+SENT_F2=0
+F2_LINE_MARK=0
+YOUTUBE_LOADED=0
+YOUTUBE_SCREEN_OK=0
+GMAIL_SCREEN_STATS="(not captured)"
+YOUTUBE_SCREEN_STATS="(not captured)"
 LAST_SCREEN_STATS="(not captured)"
 NEXT_SCREEN_CHECK=0
 
 FATAL_RE="Kernel panic|Invalid opcode|Attempted to kill init|Gave up waiting for root file system device|XDG_RUNTIME_DIR is not set|5s-init: browser (exited|killed)|Unable to create the wlroots backend|Unable to drop root|Cannot find Xwayland|Cannot create XWayland server|Unknown symbol in module"
+GMAIL_URL_RE="page loaded: https://(mail\.google\.com|accounts\.google\.com|consent\.google\.com)"
+YOUTUBE_URL_RE="page loaded: https://((www|m)\.youtube\.com|consent\.youtube\.com|accounts\.google\.com)"
 
 while (( SECONDS < DEADLINE )); do
   if ! kill -0 "$QEMU_PID" 2>/dev/null; then
@@ -273,23 +284,55 @@ while (( SECONDS < DEADLINE )); do
   if grep -qE "zram0: (detected capacity change|configured)|Adding .* swap on /dev/zram0" "$BOOT_SERIAL" 2>/dev/null; then
     RAN_ZRAM_INIT=1
   fi
+  if grep -q "5s-browser: network online" "$BOOT_SERIAL" 2>/dev/null; then
+    NET_ONLINE=1
+  fi
   if grep -q "5s-browser: starting Cage + Chromium" "$BOOT_SERIAL" 2>/dev/null; then
     STARTED_BROWSER=1
   fi
   if grep -q "5s-browser: first /app served" "$BOOT_SERIAL" 2>/dev/null; then
     FIRST_APP_SERVED=1
   fi
-  if [[ "$STARTED_BROWSER" == "1" && "$VERIFIED_SCREEN" == "0" && -S "$BOOT_QEMU_MON" ]] && (( SECONDS >= NEXT_SCREEN_CHECK )); then
+  if [[ "$GMAIL_LOADED" == "0" ]] && grep -qE "$GMAIL_URL_RE" "$BOOT_SERIAL" 2>/dev/null; then
+    GMAIL_LOADED=1
+    echo "[iso-e2e] Gmail / Google login page loaded: $(grep -E "$GMAIL_URL_RE" "$BOOT_SERIAL" | tail -n 1)"
+  fi
+  if [[ "$GMAIL_LOADED" == "1" && "$GMAIL_SCREEN_OK" == "0" && -S "$BOOT_QEMU_MON" ]] && (( SECONDS >= NEXT_SCREEN_CHECK )); then
     NEXT_SCREEN_CHECK=$((SECONDS + 3))
     if SCREEN_OUT="$(python3 "$ROOT_DIR/tests/verify_qemu_screen.py" --monitor "$BOOT_QEMU_MON" --out "$BOOT_SCREEN_PPM" 2>&1)"; then
+      GMAIL_SCREEN_STATS="$SCREEN_OUT"
       LAST_SCREEN_STATS="$SCREEN_OUT"
-      VERIFIED_SCREEN=1
-      echo "[iso-e2e] Virtual display verified: ${LAST_SCREEN_STATS}"
+      GMAIL_SCREEN_OK=1
+      echo "[iso-e2e] Gmail virtual display verified: ${GMAIL_SCREEN_STATS}"
     else
       LAST_SCREEN_STATS="$SCREEN_OUT"
     fi
   fi
-  if [[ "$BOOTED_KERNEL" == "1" && "$RAN_ZRAM_INIT" == "1" && "$STARTED_BROWSER" == "1" && "$FIRST_APP_SERVED" == "1" && "$VERIFIED_SCREEN" == "1" ]]; then
+  if [[ "$GMAIL_SCREEN_OK" == "1" && "$SENT_F2" == "0" && -S "$BOOT_QEMU_MON" ]]; then
+    F2_LINE_MARK="$(wc -l < "$BOOT_SERIAL" 2>/dev/null || echo 0)"
+    python3 "$ROOT_DIR/tests/verify_qemu_screen.py" --monitor "$BOOT_QEMU_MON" --sendkey f2 >/dev/null 2>&1 || true
+    SENT_F2=1
+    NEXT_SCREEN_CHECK=$((SECONDS + 3))
+    echo "[iso-e2e] Sent F2 key via QEMU monitor to open YouTube..."
+  fi
+  if [[ "$SENT_F2" == "1" && "$YOUTUBE_LOADED" == "0" ]]; then
+    if tail -n "+$((F2_LINE_MARK + 1))" "$BOOT_SERIAL" 2>/dev/null | grep -qE "$YOUTUBE_URL_RE"; then
+      YOUTUBE_LOADED=1
+      echo "[iso-e2e] YouTube page loaded: $(tail -n "+$((F2_LINE_MARK + 1))" "$BOOT_SERIAL" | grep -E "$YOUTUBE_URL_RE" | tail -n 1)"
+    fi
+  fi
+  if [[ "$YOUTUBE_LOADED" == "1" && "$YOUTUBE_SCREEN_OK" == "0" && -S "$BOOT_QEMU_MON" ]] && (( SECONDS >= NEXT_SCREEN_CHECK )); then
+    NEXT_SCREEN_CHECK=$((SECONDS + 3))
+    if SCREEN_OUT="$(python3 "$ROOT_DIR/tests/verify_qemu_screen.py" --monitor "$BOOT_QEMU_MON" --out "$BOOT_SCREEN_PPM" 2>&1)"; then
+      YOUTUBE_SCREEN_STATS="$SCREEN_OUT"
+      LAST_SCREEN_STATS="$SCREEN_OUT"
+      YOUTUBE_SCREEN_OK=1
+      echo "[iso-e2e] YouTube virtual display verified: ${YOUTUBE_SCREEN_STATS}"
+    else
+      LAST_SCREEN_STATS="$SCREEN_OUT"
+    fi
+  fi
+  if [[ "$BOOTED_KERNEL" == "1" && "$RAN_ZRAM_INIT" == "1" && "$NET_ONLINE" == "1" && "$STARTED_BROWSER" == "1" && "$FIRST_APP_SERVED" == "1" && "$GMAIL_SCREEN_OK" == "1" && "$YOUTUBE_SCREEN_OK" == "1" ]]; then
     break
   fi
   sleep 1
@@ -299,10 +342,10 @@ kill "$QEMU_PID" 2>/dev/null || true
 wait "$QEMU_PID" 2>/dev/null || true
 QEMU_PID=""
 
-if [[ "$BOOTED_KERNEL" != "1" || "$RAN_ZRAM_INIT" != "1" || "$STARTED_BROWSER" != "1" || "$FIRST_APP_SERVED" != "1" || "$VERIFIED_SCREEN" != "1" ]]; then
-  echo "ERROR: Installed SSD reboot verification timed out (BOOTED_KERNEL=$BOOTED_KERNEL RAN_ZRAM_INIT=$RAN_ZRAM_INIT STARTED_BROWSER=$STARTED_BROWSER FIRST_APP_SERVED=$FIRST_APP_SERVED VERIFIED_SCREEN=$VERIFIED_SCREEN last_screen=${LAST_SCREEN_STATS})" >&2
+if [[ "$BOOTED_KERNEL" != "1" || "$RAN_ZRAM_INIT" != "1" || "$NET_ONLINE" != "1" || "$STARTED_BROWSER" != "1" || "$FIRST_APP_SERVED" != "1" || "$GMAIL_SCREEN_OK" != "1" || "$YOUTUBE_SCREEN_OK" != "1" ]]; then
+  echo "ERROR: Installed SSD reboot verification timed out (BOOTED_KERNEL=$BOOTED_KERNEL RAN_ZRAM_INIT=$RAN_ZRAM_INIT NET_ONLINE=$NET_ONLINE STARTED_BROWSER=$STARTED_BROWSER FIRST_APP_SERVED=$FIRST_APP_SERVED GMAIL_LOADED=$GMAIL_LOADED GMAIL_SCREEN_OK=$GMAIL_SCREEN_OK YOUTUBE_LOADED=$YOUTUBE_LOADED YOUTUBE_SCREEN_OK=$YOUTUBE_SCREEN_OK last_screen=${LAST_SCREEN_STATS})" >&2
   tail -n 80 "$BOOT_SERIAL" >&2 || true
   exit 1
 fi
 
-echo "PASS: ISO unattended install + OVMF UEFI reboot E2E test passed (ISO -> SSD install -> GRUB2 -> kernel -> 5s-init -> zram0 -> browser /app rendered on virtual screen: ${LAST_SCREEN_STATS})."
+echo "PASS: ISO unattended install + OVMF UEFI reboot E2E test passed (Gmail [${GMAIL_SCREEN_STATS}] + YouTube [${YOUTUBE_SCREEN_STATS}] rendered on virtual screen)."

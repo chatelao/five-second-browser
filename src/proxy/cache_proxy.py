@@ -129,6 +129,14 @@ class ProxyState:
         if extra:
             detail += f" {json.dumps(extra)}"
         self._write_log("apps.log", level, detail)
+        if os.environ.get("MOCK_MODE", "0") != "1" and (
+            msg.startswith("page loaded:") or msg.startswith("navigation failed:")
+        ):
+            try:
+                with open("/dev/kmsg", "w", encoding="utf-8") as kf:
+                    kf.write(f"<6>5s-browser: [{source}] {msg}\n")
+            except OSError:
+                pass
 
     def get_features(self) -> dict[str, bool]:
         features = {"gmail": True, "youtube": True, "disc": True}
@@ -905,6 +913,12 @@ class ProxyState:
 
         if is_online:
             self.log_proxy("info", f"network online: ssid='{self.ssid}' ip='{self.ip}' gw='{self.gw}'")
+            if os.environ.get("MOCK_MODE", "0") != "1":
+                try:
+                    with open("/dev/kmsg", "w", encoding="utf-8") as kf:
+                        kf.write(f"<6>5s-browser: network online (ssid={self.ssid} ip={self.ip})\n")
+                except OSError:
+                    pass
             self.trigger_online_sync()
         else:
             wifi = self.get_wifi_info(allow_subprocess=False)
@@ -1081,6 +1095,15 @@ def render_wifi_setup_html(features: dict[str, bool] | None = None) -> bytes:
         msg.textContent = "Setup error: " + err;
       }}
     }});
+    setInterval(async function () {{
+      try {{
+        const r = await fetch("/__5s__/status");
+        const st = await r.json();
+        if (st && st.online) {{
+          window.location.href = "/app";
+        }}
+      }} catch (_) {{}}
+    }}, 2000);
   </script>
 </body>
 </html>
@@ -1099,7 +1122,7 @@ def format_wifi_status(ssid: str, signal_percent: int | None) -> str:
 def render_app_html(state: ProxyState, requested_tab: str = "") -> bytes:
     features = state.get_features()
     needs_wifi = features["gmail"] or features["youtube"]
-    if not state.is_wifi_configured() and needs_wifi and not (requested_tab == "disc" and features["disc"]):
+    if not state.is_wifi_configured() and not (state.online and state.ip) and needs_wifi and not (requested_tab == "disc" and features["disc"]):
         return render_wifi_setup_html(features)
 
     enabled_tabs = [t for t in ("gmail", "youtube", "disc") if features[t]]

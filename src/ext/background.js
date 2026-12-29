@@ -93,7 +93,7 @@ async function pollProxyOnline() {
         disc: st.features.disc !== false
       };
     }
-    if (st.online && st.wifi_configured && !onlineNotified) {
+    if (st.online && !onlineNotified) {
       onlineNotified = true;
       appLog("info", "network online; launching enabled web tabs", {
         ssid: st.ssid || "",
@@ -190,6 +190,9 @@ chrome.webNavigation.onErrorOccurred.addListener((details) => {
 chrome.webNavigation.onCompleted.addListener((details) => {
   if (details.frameId === 0 && !details.url.startsWith("chrome")) {
     appLog("info", `page loaded: ${details.url}`, { tabId: details.tabId });
+    if (details.url.startsWith(`${PROXY_BASE}/app`) && !onlineNotified) {
+      pollProxyOnline();
+    }
   }
 });
 

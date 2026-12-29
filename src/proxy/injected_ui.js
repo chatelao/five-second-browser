@@ -34,7 +34,63 @@
   } catch (_) {}
 
   // 3. 24px Triple-Tab Appliance Bar + Hotkeys (F1/Alt+1 = Gmail, F2/Alt+2 = YouTube, F3/Alt+3 = Disc)
+  const GMAIL_URL = "https://mail.google.com/";
+  const YOUTUBE_URL = "https://www.youtube.com/";
+  let isOnline = false;
+  let hasRedirectedLive = false;
+  let enabledFeatures = { gmail: true, youtube: true, disc: true };
+
+  function isExplicitDiscTab() {
+    try {
+      if (typeof URLSearchParams !== "undefined") {
+        return new URLSearchParams(window.location.search).get("tab") === "disc";
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function maybeNavigateLive(preferredTab) {
+    if (!isOnline || hasRedirectedLive) return;
+    if (window.location.pathname !== "/app") return;
+    if (!preferredTab && isExplicitDiscTab()) return;
+
+    let target = "";
+    let label = "";
+    if (preferredTab === "youtube" && enabledFeatures.youtube) {
+      target = YOUTUBE_URL;
+      label = "YouTube";
+    } else if (preferredTab === "gmail" && enabledFeatures.gmail) {
+      target = GMAIL_URL;
+      label = "Gmail";
+    } else if (!preferredTab) {
+      if (enabledFeatures.gmail) {
+        target = GMAIL_URL;
+        label = "Gmail";
+      } else if (enabledFeatures.youtube) {
+        target = YOUTUBE_URL;
+        label = "YouTube";
+      }
+    }
+    if (!target) return;
+
+    hasRedirectedLive = true;
+    const g = document.getElementById("gmail-feed");
+    const y = document.getElementById("youtube-feed");
+    if (g && target === GMAIL_URL) {
+      g.innerHTML = '<div class="mail-row"><b>Opening live ' + label + '...</b></div>';
+    }
+    if (y && target === YOUTUBE_URL) {
+      y.innerHTML = '<div class="yt-card"><b>Opening live ' + label + '...</b></div>';
+    }
+    window.location.href = target;
+  }
+
   function switchTab(tabName) {
+    if (isOnline && (tabName === "gmail" || tabName === "youtube")) {
+      hasRedirectedLive = false;
+      maybeNavigateLive(tabName);
+      return;
+    }
     if (!document.getElementById("pane-" + tabName)) return;
     const tabs = ["gmail", "youtube", "disc"];
     for (let i = 0; i < tabs.length; i++) {
@@ -94,9 +150,18 @@
     fetch("/__5s__/status")
       .then(function (r) { return r.json(); })
       .then(function (st) {
+        if (st.features && typeof st.features === "object") {
+          enabledFeatures = {
+            gmail: st.features.gmail !== false,
+            youtube: st.features.youtube !== false,
+            disc: st.features.disc !== false
+          };
+        }
         setWifiStatus(st.ssid, st.signal_percent, st.signal_dbm);
+        isOnline = !!st.online;
         if (st.online) {
           setStatus("\u25CF Live", "#4ade80");
+          maybeNavigateLive();
         } else {
           const msg = st.net_error ? ("\u25CF " + st.net_error) : "\u25CF Cached (Connecting...)";
           setStatus(msg, st.net_error ? "#f87171" : "#fbbf24");
@@ -262,6 +327,7 @@
     if (typeof EventSource !== "undefined") {
       const es = new EventSource("/__5s__/events");
       es.addEventListener("delta", function (ev) {
+        isOnline = true;
         setStatus("● Live", "#4ade80");
         try {
           const data = JSON.parse(ev.data);
@@ -277,6 +343,7 @@
             if (y) y.innerHTML = data.youtube_html;
           }
         } catch (_) {}
+        maybeNavigateLive();
       });
       es.addEventListener("net_status", function (ev) {
         try {
@@ -284,8 +351,10 @@
           if (data.ssid !== undefined) {
             setWifiStatus(data.ssid, data.signal_percent, data.signal_dbm);
           }
+          isOnline = !!data.online;
           if (data.online) {
             setStatus("● Live", "#4ade80");
+            maybeNavigateLive();
           } else {
             const msg = data.error ? ("● " + data.error) : "● Offline";
             setStatus(msg, "#f87171");

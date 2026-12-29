@@ -8,7 +8,7 @@ import socket
 import tempfile
 import threading
 
-from verify_qemu_screen import analyze_ppm, capture_screendump
+from verify_qemu_screen import analyze_ppm, capture_screendump, send_monitor_key
 
 
 def write_ppm(path: str, width: int, height: int, rgb_bytes: bytes) -> None:
@@ -100,8 +100,31 @@ def main() -> None:
         ok, stats = analyze_ppm(out_ppm)
         assert ok, f"Captured screendump should pass: {stats}"
 
+        # 6. Mock QEMU HMP sendkey round-trip
+        key_sock = os.path.join(td, "key.sock")
+        seen_cmds: list[str] = []
+        ksrv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        ksrv.bind(key_sock)
+        ksrv.listen(1)
+
+        def _fake_key_monitor() -> None:
+            conn, _ = ksrv.accept()
+            with conn:
+                conn.sendall(b"(qemu) ")
+                seen_cmds.append(conn.recv(4096).decode("utf-8", errors="replace").strip())
+                conn.sendall(b"(qemu) ")
+
+        kt = threading.Thread(target=_fake_key_monitor, daemon=True)
+        kt.start()
+        try:
+            send_monitor_key(key_sock, "f2", timeout=3.0)
+        finally:
+            kt.join(timeout=2.0)
+            ksrv.close()
+        assert seen_cmds == ["sendkey f2"], f"Unexpected monitor commands: {seen_cmds}"
+
     print(
-        f"test_verify_qemu_screen: dark/solid/console rejected, rendered UI + HMP screendump verified ({stats})"
+        f"test_verify_qemu_screen: dark/solid/console rejected, rendered UI + HMP screendump + sendkey verified ({stats})"
     )
 
 

@@ -152,15 +152,48 @@ def analyze_ppm(
     return ok, stats
 
 
+def send_monitor_key(monitor_sock: str, key: str, timeout: float = 5.0) -> None:
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect(monitor_sock)
+        sock.settimeout(0.2)
+        try:
+            sock.recv(4096)
+        except (TimeoutError, BlockingIOError, OSError):
+            pass
+        sock.settimeout(timeout)
+        sock.sendall(f"sendkey {key}\n".encode("utf-8"))
+        sock.settimeout(0.3)
+        try:
+            sock.recv(4096)
+        except (TimeoutError, BlockingIOError, OSError):
+            pass
+    finally:
+        sock.close()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Verify QEMU screendump renders browser UI")
     parser.add_argument("--monitor", help="Path to QEMU HMP Unix monitor socket")
     parser.add_argument("--out", help="Output path for captured PPM screendump")
     parser.add_argument("--ppm", help="Existing PPM file to analyze instead of capturing")
+    parser.add_argument("--sendkey", help="Send a key via QEMU HMP monitor (e.g. f2) and exit")
     parser.add_argument("--min-non-black", type=float, default=20.0)
     parser.add_argument("--min-accent", type=float, default=0.5)
     parser.add_argument("--min-colors", type=int, default=4)
     args = parser.parse_args()
+
+    if args.sendkey:
+        if not args.monitor:
+            parser.error("--sendkey requires --monitor")
+        try:
+            send_monitor_key(args.monitor, args.sendkey)
+        except Exception as exc:
+            print(f"sendkey failed: {exc}", file=sys.stderr)
+            return 2
+        print(f"sent key {args.sendkey}")
+        return 0
 
     if args.ppm:
         ppm_path = args.ppm
@@ -172,7 +205,7 @@ def main() -> int:
             return 2
         ppm_path = args.out
     else:
-        parser.error("Provide either --ppm or both --monitor and --out")
+        parser.error("Provide --sendkey, --ppm, or both --monitor and --out")
 
     try:
         ok, stats = analyze_ppm(
