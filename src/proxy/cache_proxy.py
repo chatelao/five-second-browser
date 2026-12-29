@@ -1125,7 +1125,7 @@ def render_app_html(state: ProxyState, requested_tab: str = "") -> bytes:
     if not state.is_wifi_configured() and not (state.online and state.ip) and needs_wifi and not (requested_tab == "disc" and features["disc"]):
         return render_wifi_setup_html(features)
 
-    enabled_tabs = [t for t in ("gmail", "youtube", "disc") if features[t]]
+    enabled_tabs = [t for t in ("gmail", "youtube", "disc") if features[t]] + ["media"]
     if requested_tab in enabled_tabs:
         active_tab = requested_tab
     elif enabled_tabs:
@@ -1147,6 +1147,7 @@ def render_app_html(state: ProxyState, requested_tab: str = "") -> bytes:
     svg_gmail = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.75" y="3" width="12.5" height="10" rx="1.5"/><path d="M2 4l6 4.5L14 4"/></svg>'
     svg_yt = '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M5.5 3.8v8.4L12.5 8l-7-4.2z"/></svg>'
     svg_disc = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="1.8"/></svg>'
+    svg_media = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="9" rx="1.5"/><path d="M6 14h4"/><path d="M8 12v2"/></svg>'
     svg_wifi = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.2 6.2a8.5 8.5 0 0 1 11.6 0"/><path d="M4.6 8.9a5.2 5.2 0 0 1 6.8 0"/><circle cx="8" cy="12" r="1" fill="currentColor" stroke="none"/></svg>'
 
     tab_buttons = []
@@ -1159,6 +1160,8 @@ def render_app_html(state: ProxyState, requested_tab: str = "") -> bytes:
     if features["disc"]:
         cls = "tab-btn active" if active_tab == "disc" else "tab-btn"
         tab_buttons.append(f'<button id="tab-btn-disc" class="{cls}">{svg_disc}<span>Disc</span><span id="disc-tab-dot" class="disc-dot" hidden></span><kbd>F3</kbd></button>')
+    cls = "tab-btn active" if active_tab == "media" else "tab-btn"
+    tab_buttons.append(f'<button id="tab-btn-media" class="{cls}">{svg_media}<span>Media</span><kbd>F5</kbd></button>')
     tabs_html = "\n      ".join(tab_buttons)
 
     panes = []
@@ -1187,6 +1190,18 @@ def render_app_html(state: ProxyState, requested_tab: str = "") -> bytes:
             '      </div>\n'
             '    </div>'
         )
+    cls = "pane active" if active_tab == "media" else "pane"
+    panes.append(
+        f'<div id="pane-media" class="{cls}">\n'
+        '      <div class="disc-card">\n'
+        '        <h2>Media Server</h2>\n'
+        '        <div class="disc-meta">Local media library at <b>http://debian.local:8096/</b></div>\n'
+        '        <div class="disc-actions">\n'
+        '          <a id="btn-open-media" class="disc-btn" href="http://debian.local:8096/" style="text-decoration:none;display:inline-block;">Open Media Server</a>\n'
+        '        </div>\n'
+        '      </div>\n'
+        '    </div>'
+    )
     if not panes:
         panes.append(
             '<div class="pane active" style="background:#0f172a;color:#94a3b8;display:flex;align-items:center;justify-content:center;">'
@@ -1222,7 +1237,7 @@ def render_app_html(state: ProxyState, requested_tab: str = "") -> bytes:
   .pane {{ position: absolute; inset: 0; overflow-y: auto; padding: 12px; background: #fff; color: #111; visibility: hidden; pointer-events: none; }}
   .pane.active {{ visibility: visible; pointer-events: auto; }}
   #pane-youtube {{ background: #0f0f0f; color: #f1f1f1; }}
-  #pane-disc {{ background: #0f172a; color: #f1f5f9; display: flex; align-items: center; justify-content: center; }}
+  #pane-disc, #pane-media {{ background: #0f172a; color: #f1f5f9; display: flex; align-items: center; justify-content: center; }}
   .disc-card {{ width: 520px; background: #1e293b; border-radius: 10px; padding: 24px; box-shadow: 0 8px 24px rgba(0,0,0,0.45); }}
   .disc-card h2 {{ margin: 0 0 8px 0; font-size: 20px; }}
   .disc-meta {{ font-size: 13px; color: #94a3b8; margin-bottom: 16px; line-height: 1.5; }}

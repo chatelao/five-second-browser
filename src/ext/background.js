@@ -3,6 +3,7 @@
 const PROXY_BASE = "http://127.0.0.1:8555";
 const GMAIL_URL = "https://mail.google.com/";
 const YOUTUBE_URL = "https://www.youtube.com/";
+const MEDIA_URL = "http://debian.local:8096/";
 const DISC_URL = `${PROXY_BASE}/app?tab=disc`;
 const DIAG_URL = `${PROXY_BASE}/diag`;
 
@@ -10,6 +11,7 @@ const tabIds = {
   gmail: null,
   youtube: null,
   disc: null,
+  media: null,
   diag: null
 };
 
@@ -67,6 +69,8 @@ async function switchTo(name) {
     await ensureTab("youtube", YOUTUBE_URL, true);
   } else if (name === "disc") {
     await ensureTab("disc", DISC_URL, true);
+  } else if (name === "media") {
+    await ensureTab("media", MEDIA_URL, true);
   } else if (name === "diag") {
     await ensureTab("diag", DIAG_URL, true);
   }
@@ -167,6 +171,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         tabIds.gmail = sender.tab.id;
       } else if (sender.tab.url.includes("youtube.com")) {
         tabIds.youtube = sender.tab.id;
+      } else if (sender.tab.url.includes("debian.local")) {
+        tabIds.media = sender.tab.id;
       } else if (sender.tab.url.includes("tab=disc")) {
         tabIds.disc = sender.tab.id;
       }

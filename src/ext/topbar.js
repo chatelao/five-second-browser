@@ -45,6 +45,9 @@
     } else if (e.key === "F4" || (e.altKey && e.key === "4")) {
       e.preventDefault();
       toggleFamilyOverlay();
+    } else if (e.key === "F5" || (e.altKey && e.key === "5")) {
+      e.preventDefault();
+      sendSwitch("media");
     } else if (e.key === "F12" || (e.altKey && (e.key === "d" || e.key === "D"))) {
       e.preventDefault();
       sendSwitch("diag");
@@ -60,9 +63,11 @@
       const g = document.getElementById("tab-btn-gmail");
       const y = document.getElementById("tab-btn-youtube");
       const d = document.getElementById("tab-btn-disc");
+      const m = document.getElementById("tab-btn-media");
       if (g) g.addEventListener("click", function () { sendSwitch("gmail"); });
       if (y) y.addEventListener("click", function () { sendSwitch("youtube"); });
       if (d) d.addEventListener("click", function () { sendSwitch("disc"); });
+      if (m) m.addEventListener("click", function () { sendSwitch("media"); });
     }
     if (document.readyState === "loading") {
       document.addEventListener("DOMContentLoaded", bindLocalTabs, { once: true });
@@ -75,6 +80,7 @@
   const host = window.location.hostname;
   const isYouTube = host.indexOf("youtube.com") !== -1;
   const isGmail = host.indexOf("mail.google.com") !== -1;
+  const isMedia = host.indexOf("debian.local") !== -1;
 
   // Inject per-site layout offset immediately at document_start so fixed headers never clip.
   function injectOffsetStyle() {
@@ -128,6 +134,7 @@
     gmail: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.75" y="3" width="12.5" height="10" rx="1.5"/><path d="M2 4l6 4.5L14 4"/></svg>',
     youtube: '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M5.5 3.8v8.4L12.5 8l-7-4.2z"/></svg>',
     disc: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="1.8"/></svg>',
+    media: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="9" rx="1.5"/><path d="M6 14h4"/><path d="M8 12v2"/></svg>',
     wifi: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.2 6.2a8.5 8.5 0 0 1 11.6 0"/><path d="M4.6 8.9a5.2 5.2 0 0 1 6.8 0"/><circle cx="8" cy="12" r="1" fill="currentColor" stroke="none"/></svg>'
   };
 
@@ -150,7 +157,7 @@
     ].join(";");
 
     const shadow = hostEl.attachShadow({ mode: "open" });
-    const activeTab = isYouTube ? "youtube" : "gmail";
+    const activeTab = isYouTube ? "youtube" : (isMedia ? "media" : "gmail");
 
     const style = document.createElement("style");
     style.textContent = [
@@ -190,9 +197,11 @@
     const btnGmail = mkBtn("fs-5s-gmail", ICONS.gmail, "Gmail", "F1", "gmail");
     const btnYt = mkBtn("fs-5s-yt", ICONS.youtube, "YouTube", "F2", "youtube");
     const btnDisc = mkBtn("fs-5s-disc", ICONS.disc, "Disc", "F3", "disc");
+    const btnMedia = mkBtn("fs-5s-media", ICONS.media, "Media", "F5", "media");
     left.appendChild(btnGmail);
     left.appendChild(btnYt);
     left.appendChild(btnDisc);
+    left.appendChild(btnMedia);
 
     try {
       chrome.runtime.sendMessage({ type: "get_features" }, function (resp) {

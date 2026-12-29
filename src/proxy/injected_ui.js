@@ -33,9 +33,10 @@
     });
   } catch (_) {}
 
-  // 3. 24px Triple-Tab Appliance Bar + Hotkeys (F1/Alt+1 = Gmail, F2/Alt+2 = YouTube, F3/Alt+3 = Disc)
+  // 3. 24px Multi-Tab Appliance Bar + Hotkeys (F1/Alt+1 = Gmail, F2/Alt+2 = YouTube, F3/Alt+3 = Disc, F5/Alt+5 = Media)
   const GMAIL_URL = "https://mail.google.com/";
   const YOUTUBE_URL = "https://www.youtube.com/";
+  const MEDIA_URL = "http://debian.local:8096/";
   let isOnline = false;
   let hasRedirectedLive = false;
   let enabledFeatures = { gmail: true, youtube: true, disc: true };
@@ -56,7 +57,10 @@
 
     let target = "";
     let label = "";
-    if (preferredTab === "youtube" && enabledFeatures.youtube) {
+    if (preferredTab === "media") {
+      target = MEDIA_URL;
+      label = "Media";
+    } else if (preferredTab === "youtube" && enabledFeatures.youtube) {
       target = YOUTUBE_URL;
       label = "YouTube";
     } else if (preferredTab === "gmail" && enabledFeatures.gmail) {
@@ -86,13 +90,13 @@
   }
 
   function switchTab(tabName) {
-    if (isOnline && (tabName === "gmail" || tabName === "youtube")) {
+    if (isOnline && (tabName === "gmail" || tabName === "youtube" || tabName === "media")) {
       hasRedirectedLive = false;
       maybeNavigateLive(tabName);
       return;
     }
     if (!document.getElementById("pane-" + tabName)) return;
-    const tabs = ["gmail", "youtube", "disc"];
+    const tabs = ["gmail", "youtube", "disc", "media"];
     for (let i = 0; i < tabs.length; i++) {
       const name = tabs[i];
       const btn = document.getElementById("tab-btn-" + name);
@@ -280,9 +284,11 @@
     const gmailBtn = document.getElementById("tab-btn-gmail");
     const ytBtn = document.getElementById("tab-btn-youtube");
     const discBtn = document.getElementById("tab-btn-disc");
+    const mediaBtn = document.getElementById("tab-btn-media");
     if (gmailBtn) gmailBtn.addEventListener("click", function () { switchTab("gmail"); });
     if (ytBtn) ytBtn.addEventListener("click", function () { switchTab("youtube"); });
     if (discBtn) discBtn.addEventListener("click", function () { switchTab("disc"); });
+    if (mediaBtn) mediaBtn.addEventListener("click", function () { switchTab("media"); });
 
     const playBtn = document.getElementById("btn-disc-play");
     const stopBtn = document.getElementById("btn-disc-stop");
@@ -301,6 +307,9 @@
       } else if (e.key === "F3" || (e.altKey && e.key === "3")) {
         e.preventDefault();
         switchTab("disc");
+      } else if (e.key === "F5" || (e.altKey && e.key === "5")) {
+        e.preventDefault();
+        switchTab("media");
       } else if (e.key === "F12" || (e.altKey && (e.key === "d" || e.key === "D"))) {
         e.preventDefault();
         window.location.href = "/diag";

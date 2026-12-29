@@ -13,6 +13,7 @@
     "https://accounts.google.com/*",
     "https://consent.youtube.com/*",
     "https://consent.google.com/*",
+    "http://debian.local:8096/*",
     "http://127.0.0.1:8555/*"
   ],
   "background": {
@@ -32,6 +33,7 @@
         "https://accounts.google.com/*",
         "https://consent.youtube.com/*",
         "https://consent.google.com/*",
+        "http://debian.local:8096/*",
         "http://127.0.0.1:8555/app*",
         "http://127.0.0.1:8555/diag*"
       ],
