@@ -91,9 +91,10 @@ def main() -> None:
             with urllib.request.urlopen(f"http://127.0.0.1:{proxy_port}/app?tab=disc") as resp:
                 disc_app = resp.read().decode("utf-8")
                 assert resp.getcode() == 200
-                assert "tab-btn-disc" in disc_app and "F3" in disc_app
-                assert "tab-btn-media" in disc_app and "F5" in disc_app
-                assert "http://debian.local:8096/" in disc_app
+                assert "tab-btn-media" in disc_app and "Jellyfin" in disc_app and "<kbd>F1</kbd>" in disc_app
+                assert "tab-btn-disc" in disc_app and "<kbd>F5</kbd>" in disc_app
+                assert "http://debian.local:8096/web/#/home" in disc_app
+                assert disc_app.index('id="tab-btn-media"') < disc_app.index('id="tab-btn-gmail"')
                 assert "&#128191;" not in disc_app
                 assert "<svg " in disc_app and "disc-tab-dot" in disc_app
 
@@ -279,6 +280,7 @@ def main() -> None:
                 djson = json.loads(djson_resp.read().decode("utf-8"))
                 assert djson_resp.getcode() == 200
                 assert djson.get("version")
+                assert str(djson.get("build_tag", "")).startswith("v")
                 assert "network" in djson and "disc" in djson and "logs" in djson
                 assert "audio_cards" in djson and "resolv_conf" in djson
                 assert any("ERR_NAME_NOT_RESOLVED" in ln for ln in djson["logs"].get("apps_tail", []))
@@ -293,8 +295,8 @@ def main() -> None:
 
             with urllib.request.urlopen(f"http://127.0.0.1:{proxy_port}/app") as resp:
                 yt_only_html = resp.read().decode("utf-8")
+                assert 'id="pane-media" class="pane active"' in yt_only_html
                 assert 'id="tab-btn-youtube"' in yt_only_html
-                assert 'id="pane-youtube" class="pane active"' in yt_only_html
                 assert 'id="tab-btn-gmail"' not in yt_only_html
                 assert 'id="pane-gmail"' not in yt_only_html
                 assert 'id="tab-btn-disc"' not in yt_only_html
@@ -319,7 +321,8 @@ def main() -> None:
             with urllib.request.urlopen(f"http://127.0.0.1:{proxy_port}/app") as resp:
                 disc_only_html = resp.read().decode("utf-8")
                 assert "Connect to Wi-Fi" not in disc_only_html
-                assert 'id="pane-disc" class="pane active"' in disc_only_html
+                assert 'id="tab-btn-disc"' in disc_only_html
+                assert 'id="pane-media" class="pane active"' in disc_only_html
 
             # 3. Family profiles (up to 5 members, PIN check, switch, reset, delete) & hardware controls
             def post_json(path, payload):

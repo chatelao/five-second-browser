@@ -81,8 +81,16 @@ cat > "$DEB_ROOT/etc/udev/rules.d/99-5s-dri.rules" <<'EOF'
 SUBSYSTEM=="drm", KERNEL=="renderD*", MODE="0666"
 EOF
 chmod 0644 "$DEB_ROOT/etc/udev/rules.d/99-5s-dri.rules"
+BUILD_TAG="${BUILD_TAG:-${GITHUB_REF_NAME:-v${VERSION}}}"
+BUILD_SHA="${BUILD_SHA:-${GITHUB_SHA:-$(git -C "$ROOT_DIR" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)}}"
+BUILD_SHA="${BUILD_SHA:0:12}"
+BUILT_AT="${BUILT_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 printf '%s\n' "$VERSION" > "$DEB_ROOT/opt/5s-browser/VERSION"
 chmod 0644 "$DEB_ROOT/opt/5s-browser/VERSION"
+cat > "$DEB_ROOT/opt/5s-browser/BUILD_INFO" <<EOF
+{"version":"${VERSION}","build_tag":"${BUILD_TAG}","commit":"${BUILD_SHA}","built_at":"${BUILT_AT}"}
+EOF
+chmod 0644 "$DEB_ROOT/opt/5s-browser/BUILD_INFO"
 sed -E "s/5s-browser-[0-9]+\.[0-9]+\.[0-9]+/5s-browser-${VERSION}/g; s/5s-browser_[0-9]+\.[0-9]+\.[0-9]+/5s-browser_${VERSION}/g" \
   "$ROOT_DIR/HOWTO.md" > "$DEB_ROOT/usr/share/doc/5s-browser/HOWTO.md"
 chmod 0644 "$DEB_ROOT/usr/share/doc/5s-browser/HOWTO.md"

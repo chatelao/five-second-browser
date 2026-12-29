@@ -23,11 +23,14 @@ jobs:
         id: meta
         run: |
           if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            REL_TAG="${GITHUB_REF_NAME}"
             REL_VERSION="${GITHUB_REF_NAME#v}"
           else
             REL_VERSION="$(tr -d '[:space:]' < VERSION)"
+            REL_TAG="v${REL_VERSION}"
           fi
           echo "version=$REL_VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$REL_TAG" >> "$GITHUB_OUTPUT"
           MONTH="$(date -u +%Y-%m)"
           ROOTFS_HASH="$(
             {
@@ -95,7 +98,10 @@ jobs:
       - name: Lint, build, test, QEMU boot check, and package assets
         run: |
           REL_VERSION="${{ steps.meta.outputs.version }}"
+          REL_TAG="${{ steps.meta.outputs.tag }}"
           export VERSION="$REL_VERSION"
+          export BUILD_TAG="$REL_TAG"
+          export BUILD_SHA="${GITHUB_SHA:-}"
           shellcheck scripts/*.sh src/*/*.sh tests/*.sh
           python3 -m py_compile src/disc/disc_manager.py src/proxy/cache_proxy.py tests/test_disc_manager.py tests/test_cache_proxy.py
           make build
@@ -105,13 +111,13 @@ jobs:
           bash tests/test_release_bundle.sh
           REQUIRE_QEMU=1 bash tests/test_qemu_boot.sh
           mkdir -p ~/.cache/debootstrap ~/.cache/apt-chroot ~/.cache/base-rootfs
-          sudo VERSION="$REL_VERSION" ENABLE_LIBDVDCSS=1 \
+          sudo VERSION="$REL_VERSION" BUILD_TAG="$REL_TAG" BUILD_SHA="${GITHUB_SHA:-}" ENABLE_LIBDVDCSS=1 \
             DEBOOTSTRAP_CACHE_DIR="$HOME/.cache/debootstrap" \
             CHROOT_APT_CACHE_DIR="$HOME/.cache/apt-chroot" \
             BASE_ROOTFS_CACHE_TAR="$HOME/.cache/base-rootfs/bookworm-base.tar.lz4" \
             bash scripts/build_iso.sh
           sudo chown -R "$(id -u):$(id -g)" ~/.cache/debootstrap ~/.cache/apt-chroot ~/.cache/base-rootfs
-          sudo VERSION="$REL_VERSION" ENABLE_LIBDVDCSS=1 BASE_ROOTFS="$PWD/build/iso_work/rootfs" bash scripts/build_usb_img.sh
+          sudo VERSION="$REL_VERSION" BUILD_TAG="$REL_TAG" BUILD_SHA="${GITHUB_SHA:-}" ENABLE_LIBDVDCSS=1 BASE_ROOTFS="$PWD/build/iso_work/rootfs" bash scripts/build_usb_img.sh
           IPXE_SRC_DIR="$HOME/.cache/ipxe-src" bash scripts/build_ipxe_usb.sh
 
       - name: Upload release artifacts

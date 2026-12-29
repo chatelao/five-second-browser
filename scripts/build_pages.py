@@ -241,9 +241,50 @@ def convert_markdown(md_text: str) -> str:
     return rendered
 
 
+def resolve_release_tag() -> str:
+    import os
+    import subprocess
+
+    for env_key in ("RELEASE_TAG", "GITHUB_REF_NAME"):
+        val = os.environ.get(env_key, "").strip()
+        if val.startswith("v"):
+            return val
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", str(ROOT), "tag", "--list", "v*.*.*", "--sort=-v:refname"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+        for line in out.splitlines():
+            tag = line.strip()
+            if tag:
+                return tag
+    except Exception:
+        pass
+    ver_file = ROOT / "VERSION"
+    if ver_file.is_file():
+        ver = ver_file.read_text(encoding="utf-8").strip()
+        if ver:
+            return ver if ver.startswith("v") else f"v{ver}"
+    return "v0.21.0"
+
+
+def apply_release_tag(md_text: str, tag: str) -> str:
+    ver = tag.lstrip("v")
+    md_text = re.sub(
+        r"Download Latest Release \(`v[0-9]+\.[0-9]+\.[0-9]+`\)",
+        f"Download Latest Release (`{tag}`)",
+        md_text,
+    )
+    md_text = re.sub(r"5s-browser-[0-9]+\.[0-9]+\.[0-9]+", f"5s-browser-{ver}", md_text)
+    md_text = re.sub(r"5s-browser_[0-9]+\.[0-9]+\.[0-9]+", f"5s-browser_{ver}", md_text)
+    return md_text
+
+
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / ".nojekyll").write_text("", encoding="utf-8")
+    release_tag = resolve_release_tag()
 
     pages = [
         ("README.md", "index.html", "5s-browser — Five-Second Browser Appliance", "active", ""),
@@ -251,6 +292,7 @@ def main() -> None:
     ]
     for src_name, out_name, title, nav_home, nav_howto in pages:
         md_text = (ROOT / src_name).read_text(encoding="utf-8")
+        md_text = apply_release_tag(md_text, release_tag)
         body = convert_markdown(md_text)
         page_html = TEMPLATE.format(
             title=html.escape(title),
@@ -259,7 +301,7 @@ def main() -> None:
             nav_howto=nav_howto,
         )
         (OUT / out_name).write_text(page_html, encoding="utf-8")
-        print(f"Generated {OUT / out_name} ({len(page_html)} bytes)")
+        print(f"Generated {OUT / out_name} ({len(page_html)} bytes, tag={release_tag})")
 
     netboot_dir = OUT / "netboot"
     netboot_dir.mkdir(parents=True, exist_ok=True)

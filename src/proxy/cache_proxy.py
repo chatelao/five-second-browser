@@ -1129,7 +1129,9 @@ def render_app_html(state: ProxyState, requested_tab: str = "") -> bytes:
     if not state.is_wifi_configured() and not (state.online and state.ip) and needs_wifi and not (requested_tab == "disc" and features["disc"]):
         return render_wifi_setup_html(features)
 
-    enabled_tabs = [t for t in ("gmail", "youtube", "disc") if features[t]] + ["media"]
+    enabled_tabs = ["media"] + [t for t in ("gmail", "youtube", "disc") if features[t]]
+    if requested_tab == "jellyfin":
+        requested_tab = "media"
     if requested_tab in enabled_tabs:
         active_tab = requested_tab
     elif enabled_tabs:
@@ -1155,20 +1157,32 @@ def render_app_html(state: ProxyState, requested_tab: str = "") -> bytes:
     svg_wifi = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.2 6.2a8.5 8.5 0 0 1 11.6 0"/><path d="M4.6 8.9a5.2 5.2 0 0 1 6.8 0"/><circle cx="8" cy="12" r="1" fill="currentColor" stroke="none"/></svg>'
 
     tab_buttons = []
+    cls = "tab-btn active" if active_tab == "media" else "tab-btn"
+    tab_buttons.append(f'<button id="tab-btn-media" class="{cls}">{svg_media}<span>Jellyfin</span><kbd>F1</kbd></button>')
     if features["gmail"]:
         cls = "tab-btn active" if active_tab == "gmail" else "tab-btn"
-        tab_buttons.append(f'<button id="tab-btn-gmail" class="{cls}">{svg_gmail}<span>Gmail</span><kbd>F1</kbd></button>')
+        tab_buttons.append(f'<button id="tab-btn-gmail" class="{cls}">{svg_gmail}<span>Gmail</span><kbd>F2</kbd></button>')
     if features["youtube"]:
         cls = "tab-btn active" if active_tab == "youtube" else "tab-btn"
-        tab_buttons.append(f'<button id="tab-btn-youtube" class="{cls}">{svg_yt}<span>YouTube</span><kbd>F2</kbd></button>')
+        tab_buttons.append(f'<button id="tab-btn-youtube" class="{cls}">{svg_yt}<span>YouTube</span><kbd>F3</kbd></button>')
     if features["disc"]:
         cls = "tab-btn active" if active_tab == "disc" else "tab-btn"
-        tab_buttons.append(f'<button id="tab-btn-disc" class="{cls}">{svg_disc}<span>Disc</span><span id="disc-tab-dot" class="disc-dot" hidden></span><kbd>F3</kbd></button>')
-    cls = "tab-btn active" if active_tab == "media" else "tab-btn"
-    tab_buttons.append(f'<button id="tab-btn-media" class="{cls}">{svg_media}<span>Media</span><kbd>F5</kbd></button>')
+        tab_buttons.append(f'<button id="tab-btn-disc" class="{cls}">{svg_disc}<span>Disc</span><span id="disc-tab-dot" class="disc-dot" hidden></span><kbd>F5</kbd></button>')
     tabs_html = "\n      ".join(tab_buttons)
 
     panes = []
+    cls = "pane active" if active_tab == "media" else "pane"
+    panes.append(
+        f'<div id="pane-media" class="{cls}">\n'
+        '      <div class="disc-card">\n'
+        '        <h2>Jellyfin</h2>\n'
+        '        <div class="disc-meta">Local media library at <b>http://debian.local:8096/web/#/home</b></div>\n'
+        '        <div class="disc-actions">\n'
+        '          <a id="btn-open-media" class="disc-btn" href="http://debian.local:8096/web/#/home" style="text-decoration:none;display:inline-block;">Open Jellyfin</a>\n'
+        '        </div>\n'
+        '      </div>\n'
+        '    </div>'
+    )
     if features["gmail"]:
         cls = "pane active" if active_tab == "gmail" else "pane"
         panes.append(f'<div id="pane-gmail" class="{cls}">\n      <div id="gmail-feed">{gmail_html}</div>\n    </div>')
@@ -1194,18 +1208,6 @@ def render_app_html(state: ProxyState, requested_tab: str = "") -> bytes:
             '      </div>\n'
             '    </div>'
         )
-    cls = "pane active" if active_tab == "media" else "pane"
-    panes.append(
-        f'<div id="pane-media" class="{cls}">\n'
-        '      <div class="disc-card">\n'
-        '        <h2>Media Server</h2>\n'
-        '        <div class="disc-meta">Local media library at <b>http://debian.local:8096/</b></div>\n'
-        '        <div class="disc-actions">\n'
-        '          <a id="btn-open-media" class="disc-btn" href="http://debian.local:8096/" style="text-decoration:none;display:inline-block;">Open Media Server</a>\n'
-        '        </div>\n'
-        '      </div>\n'
-        '    </div>'
-    )
     if not panes:
         panes.append(
             '<div class="pane active" style="background:#0f172a;color:#94a3b8;display:flex;align-items:center;justify-content:center;">'
@@ -1276,6 +1278,40 @@ def render_app_html(state: ProxyState, requested_tab: str = "") -> bytes:
     return html.encode("utf-8")
 
 
+def get_build_info() -> dict:
+    info = {
+        "version": "",
+        "build_tag": os.environ.get("APP_BUILD_TAG", "").strip(),
+        "commit": os.environ.get("APP_BUILD_SHA", "").strip(),
+        "built_at": os.environ.get("APP_BUILT_AT", "").strip(),
+    }
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        "/opt/5s-browser/BUILD_INFO",
+        os.path.abspath(os.path.join(here, "..", "BUILD_INFO")),
+        os.path.abspath(os.path.join(here, "..", "..", "BUILD_INFO")),
+    ]
+    for path in candidates:
+        if os.path.isfile(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    for key in ("version", "build_tag", "commit", "built_at"):
+                        val = str(data.get(key, "") or "").strip()
+                        if val and not info[key]:
+                            info[key] = val
+                    break
+            except Exception:
+                pass
+    ver = get_image_version()
+    if not info["version"]:
+        info["version"] = ver
+    if not info["build_tag"]:
+        info["build_tag"] = f"v{ver}" if not ver.startswith("v") else ver
+    return info
+
+
 def get_image_version() -> str:
     env_ver = os.environ.get("APP_VERSION", "").strip()
     if env_ver:
@@ -1344,8 +1380,12 @@ def collect_diagnostics(state: ProxyState) -> dict:
         except OSError:
             pass
 
+    build_info = get_build_info()
     return {
-        "version": get_image_version(),
+        "version": build_info["version"],
+        "build_tag": build_info["build_tag"],
+        "build_commit": build_info["commit"],
+        "built_at": build_info["built_at"],
         "uptime_s": uptime_s,
         "kernel": f"{uname.sysname} {uname.release} ({uname.machine})",
         "hostname": uname.nodename,
@@ -1452,16 +1492,22 @@ def render_diag_html() -> bytes:
       try {
         const res = await fetch("/__5s__/diagnostics");
         const d = await res.json();
-        document.getElementById("hdr-ver").textContent = "v" + d.version;
-        document.getElementById("tbl-sys").innerHTML = [
-          row("Release Version", d.version, "ok"),
+        document.getElementById("hdr-ver").textContent = d.build_tag || ("v" + d.version);
+        const sysRows = [
+          row("Build Tag", d.build_tag || ("v" + d.version), "ok"),
+          row("Release Version", d.version, "ok")
+        ];
+        if (d.build_commit) sysRows.push(row("Build Commit", d.build_commit));
+        if (d.built_at) sysRows.push(row("Built At", d.built_at));
+        sysRows.push(
           row("Kernel", d.kernel),
           row("Hostname", d.hostname),
           row("Uptime", d.uptime_s !== null ? d.uptime_s.toFixed(1) + " s" : "n/a"),
           row("State Dir", d.state_dir),
           row("Audio Cards", (d.audio_cards || []).join(" | ") || "none"),
           row("Log Files", (d.logs.files || []).map(f => f.name + " (" + f.bytes + "B)").join(", ") || "none")
-        ].join("");
+        );
+        document.getElementById("tbl-sys").innerHTML = sysRows.join("");
 
         const n = d.network || {};
         document.getElementById("tbl-net").innerHTML = [
@@ -1676,6 +1722,8 @@ def make_handler(state: ProxyState):
                 except Exception:
                     data = {}
                 tab = str(data.get("tab", "") or "").strip().lower()
+                if tab == "jellyfin":
+                    tab = "media"
                 if tab in ("gmail", "youtube", "disc", "media", "diag"):
                     with state.lock:
                         state._pending_tab = tab

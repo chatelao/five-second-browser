@@ -33,10 +33,10 @@
     });
   } catch (_) {}
 
-  // 3. 24px Multi-Tab Appliance Bar + Hotkeys (F1/Alt+1 = Gmail, F2/Alt+2 = YouTube, F3/Alt+3 = Disc, F5/Alt+5 = Media)
+  // 3. 24px Multi-Tab Appliance Bar + Hotkeys (F1/Alt+1 = Jellyfin, F2/Alt+2 = Gmail, F3/Alt+3 = YouTube, F5/Alt+5 = Disc)
   const GMAIL_URL = "https://mail.google.com/";
   const YOUTUBE_URL = "https://www.youtube.com/";
-  const MEDIA_URL = "http://debian.local:8096/";
+  const MEDIA_URL = "http://debian.local:8096/web/#/home";
   let isOnline = false;
   let hasRedirectedLive = false;
   let enabledFeatures = { gmail: true, youtube: true, disc: true };
@@ -57,9 +57,9 @@
 
     let target = "";
     let label = "";
-    if (preferredTab === "media") {
+    if (preferredTab === "media" || preferredTab === "jellyfin") {
       target = MEDIA_URL;
-      label = "Media";
+      label = "Jellyfin";
     } else if (preferredTab === "youtube" && enabledFeatures.youtube) {
       target = YOUTUBE_URL;
       label = "YouTube";
@@ -67,13 +67,8 @@
       target = GMAIL_URL;
       label = "Gmail";
     } else if (!preferredTab) {
-      if (enabledFeatures.gmail) {
-        target = GMAIL_URL;
-        label = "Gmail";
-      } else if (enabledFeatures.youtube) {
-        target = YOUTUBE_URL;
-        label = "YouTube";
-      }
+      target = MEDIA_URL;
+      label = "Jellyfin";
     }
     if (!target) return;
 
@@ -90,13 +85,14 @@
   }
 
   function switchTab(tabName) {
+    if (tabName === "jellyfin") tabName = "media";
     if (isOnline && (tabName === "gmail" || tabName === "youtube" || tabName === "media")) {
       hasRedirectedLive = false;
       maybeNavigateLive(tabName);
       return;
     }
     if (!document.getElementById("pane-" + tabName)) return;
-    const tabs = ["gmail", "youtube", "disc", "media"];
+    const tabs = ["media", "gmail", "youtube", "disc"];
     for (let i = 0; i < tabs.length; i++) {
       const name = tabs[i];
       const btn = document.getElementById("tab-btn-" + name);
@@ -300,16 +296,16 @@
     window.addEventListener("keydown", function (e) {
       if (e.key === "F1" || (e.altKey && e.key === "1")) {
         e.preventDefault();
-        switchTab("gmail");
+        switchTab("media");
       } else if (e.key === "F2" || (e.altKey && e.key === "2")) {
         e.preventDefault();
-        switchTab("youtube");
+        switchTab("gmail");
       } else if (e.key === "F3" || (e.altKey && e.key === "3")) {
         e.preventDefault();
-        switchTab("disc");
+        switchTab("youtube");
       } else if (e.key === "F5" || (e.altKey && e.key === "5")) {
         e.preventDefault();
-        switchTab("media");
+        switchTab("disc");
       } else if (e.key === "F12" || (e.altKey && (e.key === "d" || e.key === "D"))) {
         e.preventDefault();
         window.location.href = "/diag";

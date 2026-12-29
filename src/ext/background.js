@@ -3,7 +3,7 @@
 const PROXY_BASE = "http://127.0.0.1:8555";
 const GMAIL_URL = "https://mail.google.com/";
 const YOUTUBE_URL = "https://www.youtube.com/";
-const MEDIA_URL = "http://debian.local:8096/";
+const MEDIA_URL = "http://debian.local:8096/web/#/home";
 const DISC_URL = `${PROXY_BASE}/app?tab=disc`;
 const DIAG_URL = `${PROXY_BASE}/diag`;
 
@@ -59,18 +59,22 @@ async function ensureTab(name, url, activate) {
 }
 
 async function switchTo(name) {
+  if (name === "jellyfin") {
+    name = "media";
+  }
   if (name in enabledFeatures && !enabledFeatures[name]) {
     return;
   }
-  if (name === "gmail") {
-    const target = onlineNotified ? GMAIL_URL : `${PROXY_BASE}/app`;
+  if (name === "media") {
+    const target = onlineNotified ? MEDIA_URL : `${PROXY_BASE}/app`;
+    await ensureTab("media", target, true);
+  } else if (name === "gmail") {
+    const target = onlineNotified ? GMAIL_URL : `${PROXY_BASE}/app?tab=gmail`;
     await ensureTab("gmail", target, true);
   } else if (name === "youtube") {
     await ensureTab("youtube", YOUTUBE_URL, true);
   } else if (name === "disc") {
     await ensureTab("disc", DISC_URL, true);
-  } else if (name === "media") {
-    await ensureTab("media", MEDIA_URL, true);
   } else if (name === "diag") {
     await ensureTab("diag", DIAG_URL, true);
   }
@@ -111,31 +115,21 @@ async function pollProxyOnline() {
         features: enabledFeatures
       });
       const allTabs = await chrome.tabs.query({});
-      if (enabledFeatures.gmail) {
-        if (tabIds.gmail === null && allTabs.length > 0) {
-          const first = allTabs[0];
-          if (first.url && first.url.startsWith(`${PROXY_BASE}/app`) && !first.url.includes("tab=disc")) {
-            tabIds.gmail = first.id;
-          }
-        }
-        if (tabIds.gmail !== null) {
-          try {
-            const gTab = await chrome.tabs.get(tabIds.gmail);
-            if (gTab && gTab.url && gTab.url.startsWith(PROXY_BASE)) {
-              await chrome.tabs.update(gTab.id, { url: GMAIL_URL });
-            }
-          } catch (_) {}
-        } else {
-          await ensureTab("gmail", GMAIL_URL, true);
+      if (tabIds.media === null && allTabs.length > 0) {
+        const first = allTabs[0];
+        if (first.url && first.url.startsWith(`${PROXY_BASE}/app`) && !first.url.includes("tab=disc")) {
+          tabIds.media = first.id;
         }
       }
-      if (enabledFeatures.youtube && !enabledFeatures.gmail) {
-        if (allTabs.length > 0 && allTabs[0].url && allTabs[0].url.startsWith(`${PROXY_BASE}/app`) && !allTabs[0].url.includes("tab=disc")) {
-          await chrome.tabs.update(allTabs[0].id, { url: YOUTUBE_URL, active: true });
-          tabIds.youtube = allTabs[0].id;
-        } else {
-          await ensureTab("youtube", YOUTUBE_URL, true);
-        }
+      if (tabIds.media !== null) {
+        try {
+          const mTab = await chrome.tabs.get(tabIds.media);
+          if (mTab && mTab.url && mTab.url.startsWith(PROXY_BASE)) {
+            await chrome.tabs.update(mTab.id, { url: MEDIA_URL });
+          }
+        } catch (_) {}
+      } else {
+        await ensureTab("media", MEDIA_URL, true);
       }
     }
   } catch (_) {}
@@ -175,11 +169,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     appLog("info", `switch_tab(${msg.tab}) requested`);
     if (sender && sender.tab && sender.tab.url) {
       if (sender.tab.url.startsWith(PROXY_BASE) && !sender.tab.url.includes("tab=disc")) {
+        tabIds.media = sender.tab.id;
+      } else if (sender.tab.url.includes("debian.local")) {
+        tabIds.media = sender.tab.id;
+      } else if (sender.tab.url.includes("mail.google.com") || sender.tab.url.includes("accounts.google.com")) {
         tabIds.gmail = sender.tab.id;
       } else if (sender.tab.url.includes("youtube.com")) {
         tabIds.youtube = sender.tab.id;
-      } else if (sender.tab.url.includes("debian.local")) {
-        tabIds.media = sender.tab.id;
       } else if (sender.tab.url.includes("tab=disc")) {
         tabIds.disc = sender.tab.id;
       }

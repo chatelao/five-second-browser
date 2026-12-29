@@ -257,6 +257,7 @@ STARTED_BROWSER=0
 FIRST_APP_SERVED=0
 GMAIL_LOADED=0
 GMAIL_SCREEN_OK=0
+SENT_GMAIL=0
 SENT_F2=0
 F2_LINE_MARK=0
 YOUTUBE_LOADED=0
@@ -265,6 +266,7 @@ GMAIL_SCREEN_STATS="(not captured)"
 YOUTUBE_SCREEN_STATS="(not captured)"
 LAST_SCREEN_STATS="(not captured)"
 NEXT_SCREEN_CHECK=0
+NEXT_GMAIL_SEND=0
 NEXT_F2_SEND=0
 
 FATAL_RE="Kernel panic|Invalid opcode|Attempted to kill init|Gave up waiting for root file system device|XDG_RUNTIME_DIR is not set|5s-init: browser (exited|killed)|Unable to create the wlroots backend|Unable to drop root|Cannot find Xwayland|Cannot create XWayland server|Unknown symbol in module"
@@ -295,6 +297,13 @@ while (( SECONDS < DEADLINE )); do
   if grep -q "5s-browser: first /app served" "$BOOT_SERIAL" 2>/dev/null; then
     FIRST_APP_SERVED=1
   fi
+  if [[ "$FIRST_APP_SERVED" == "1" && "$NET_ONLINE" == "1" && "$GMAIL_LOADED" == "0" && -S "$BOOT_QEMU_MON" ]] && (( SECONDS >= NEXT_GMAIL_SEND )); then
+    KEY_OUT="$(python3 "$ROOT_DIR/tests/verify_qemu_screen.py" --monitor "$BOOT_QEMU_MON" --sendkey f2 2>&1 || true)"
+    API_OUT="$(curl -fsS -m 5 -X POST "http://127.0.0.1:${PROXY_FWD_PORT}/__5s__/switch-tab" -H "Content-Type: application/json" -d '{"tab":"gmail"}' 2>&1 || true)"
+    SENT_GMAIL=$((SENT_GMAIL + 1))
+    NEXT_GMAIL_SEND=$((SECONDS + 15))
+    echo "[iso-e2e] Requested Gmail tab (#${SENT_GMAIL}): key=[${KEY_OUT}] api=[${API_OUT}]"
+  fi
   if [[ "$GMAIL_LOADED" == "0" ]] && grep -qE "$GMAIL_URL_RE" "$BOOT_SERIAL" 2>/dev/null; then
     GMAIL_LOADED=1
     echo "[iso-e2e] Gmail / Google login page loaded: $(grep -E "$GMAIL_URL_RE" "$BOOT_SERIAL" | tail -n 1)"
@@ -314,7 +323,7 @@ while (( SECONDS < DEADLINE )); do
     if [[ "$SENT_F2" == "0" ]]; then
       F2_LINE_MARK="$(wc -l < "$BOOT_SERIAL" 2>/dev/null || echo 0)"
     fi
-    KEY_OUT="$(python3 "$ROOT_DIR/tests/verify_qemu_screen.py" --monitor "$BOOT_QEMU_MON" --sendkey f2 2>&1 || true)"
+    KEY_OUT="$(python3 "$ROOT_DIR/tests/verify_qemu_screen.py" --monitor "$BOOT_QEMU_MON" --sendkey f3 2>&1 || true)"
     API_OUT="$(curl -fsS -m 5 -X POST "http://127.0.0.1:${PROXY_FWD_PORT}/__5s__/switch-tab" -H "Content-Type: application/json" -d '{"tab":"youtube"}' 2>&1 || true)"
     SENT_F2=$((SENT_F2 + 1))
     NEXT_F2_SEND=$((SECONDS + 15))

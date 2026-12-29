@@ -35,19 +35,19 @@
   window.addEventListener("keydown", function (e) {
     if (e.key === "F1" || (e.altKey && e.key === "1")) {
       e.preventDefault();
-      sendSwitch("gmail");
+      sendSwitch("media");
     } else if (e.key === "F2" || (e.altKey && e.key === "2")) {
       e.preventDefault();
-      sendSwitch("youtube");
+      sendSwitch("gmail");
     } else if (e.key === "F3" || (e.altKey && e.key === "3")) {
       e.preventDefault();
-      sendSwitch("disc");
+      sendSwitch("youtube");
     } else if (e.key === "F4" || (e.altKey && e.key === "4")) {
       e.preventDefault();
       toggleFamilyOverlay();
     } else if (e.key === "F5" || (e.altKey && e.key === "5")) {
       e.preventDefault();
-      sendSwitch("media");
+      sendSwitch("disc");
     } else if (e.key === "F12" || (e.altKey && (e.key === "d" || e.key === "D"))) {
       e.preventDefault();
       sendSwitch("diag");
@@ -194,14 +194,14 @@
 
     const left = document.createElement("div");
     left.className = "tabs";
-    const btnGmail = mkBtn("fs-5s-gmail", ICONS.gmail, "Gmail", "F1", "gmail");
-    const btnYt = mkBtn("fs-5s-yt", ICONS.youtube, "YouTube", "F2", "youtube");
-    const btnDisc = mkBtn("fs-5s-disc", ICONS.disc, "Disc", "F3", "disc");
-    const btnMedia = mkBtn("fs-5s-media", ICONS.media, "Media", "F5", "media");
+    const btnMedia = mkBtn("fs-5s-media", ICONS.media, "Jellyfin", "F1", "media");
+    const btnGmail = mkBtn("fs-5s-gmail", ICONS.gmail, "Gmail", "F2", "gmail");
+    const btnYt = mkBtn("fs-5s-yt", ICONS.youtube, "YouTube", "F3", "youtube");
+    const btnDisc = mkBtn("fs-5s-disc", ICONS.disc, "Disc", "F5", "disc");
+    left.appendChild(btnMedia);
     left.appendChild(btnGmail);
     left.appendChild(btnYt);
     left.appendChild(btnDisc);
-    left.appendChild(btnMedia);
 
     try {
       chrome.runtime.sendMessage({ type: "get_features" }, function (resp) {
