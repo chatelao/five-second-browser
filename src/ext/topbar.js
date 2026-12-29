@@ -206,6 +206,7 @@
     try {
       chrome.runtime.sendMessage({ type: "get_features" }, function (resp) {
         if (resp && resp.features) {
+          if (resp.features.media === false) btnMedia.style.display = "none";
           if (resp.features.gmail === false) btnGmail.style.display = "none";
           if (resp.features.youtube === false) btnYt.style.display = "none";
           if (resp.features.disc === false) btnDisc.style.display = "none";

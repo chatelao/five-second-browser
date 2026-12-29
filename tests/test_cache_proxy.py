@@ -287,16 +287,18 @@ def main() -> None:
 
             # 6. Verify feature toggles in wifi.txt control UI tabs, status API, and disc endpoints
             with open(os.path.join(tmp_dir, "wifi.txt"), "w", encoding="utf-8") as wf:
-                wf.write("ENABLE_GMAIL=false\nENABLE_YOUTUBE=true\nENABLE_DISC=false\n")
+                wf.write("ENABLE_MEDIA=false\nENABLE_GMAIL=false\nENABLE_YOUTUBE=true\nENABLE_DISC=false\n")
 
             with urllib.request.urlopen(f"http://127.0.0.1:{proxy_port}/__5s__/status") as st:
                 st_data = json.loads(st.read().decode("utf-8"))
-                assert st_data.get("features") == {"gmail": False, "youtube": True, "disc": False}, st_data
+                assert st_data.get("features") == {"media": False, "gmail": False, "youtube": True, "disc": False}, st_data
 
             with urllib.request.urlopen(f"http://127.0.0.1:{proxy_port}/app") as resp:
                 yt_only_html = resp.read().decode("utf-8")
-                assert 'id="pane-media" class="pane active"' in yt_only_html
                 assert 'id="tab-btn-youtube"' in yt_only_html
+                assert 'id="pane-youtube" class="pane active"' in yt_only_html
+                assert 'id="tab-btn-media"' not in yt_only_html
+                assert 'id="pane-media"' not in yt_only_html
                 assert 'id="tab-btn-gmail"' not in yt_only_html
                 assert 'id="pane-gmail"' not in yt_only_html
                 assert 'id="tab-btn-disc"' not in yt_only_html
@@ -317,12 +319,13 @@ def main() -> None:
             # Disc-only mode bypasses Wi-Fi setup even if wifi_configured is removed
             os.remove(os.path.join(tmp_dir, "wifi_configured"))
             with open(os.path.join(tmp_dir, "wifi.txt"), "w", encoding="utf-8") as wf:
-                wf.write("ENABLE_GMAIL=0\nENABLE_YOUTUBE=0\nENABLE_DISC=1\n")
+                wf.write("ENABLE_MEDIA=0\nENABLE_GMAIL=0\nENABLE_YOUTUBE=0\nENABLE_DISC=1\n")
             with urllib.request.urlopen(f"http://127.0.0.1:{proxy_port}/app") as resp:
                 disc_only_html = resp.read().decode("utf-8")
                 assert "Connect to Wi-Fi" not in disc_only_html
                 assert 'id="tab-btn-disc"' in disc_only_html
-                assert 'id="pane-media" class="pane active"' in disc_only_html
+                assert 'id="pane-disc" class="pane active"' in disc_only_html
+                assert 'id="tab-btn-media"' not in disc_only_html
 
             # 3. Family profiles (up to 5 members, PIN check, switch, reset, delete) & hardware controls
             def post_json(path, payload):

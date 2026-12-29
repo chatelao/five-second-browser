@@ -16,7 +16,7 @@ const tabIds = {
 };
 
 let onlineNotified = false;
-let enabledFeatures = { gmail: true, youtube: true, disc: true };
+let enabledFeatures = { media: true, gmail: true, youtube: true, disc: true };
 let latestStatus = {
   online: true,
   ssid: "",
@@ -96,6 +96,7 @@ async function pollProxyOnline() {
     };
     if (st.features && typeof st.features === "object") {
       enabledFeatures = {
+        media: st.features.media !== false,
         gmail: st.features.gmail !== false,
         youtube: st.features.youtube !== false,
         disc: st.features.disc !== false
@@ -115,21 +116,35 @@ async function pollProxyOnline() {
         features: enabledFeatures
       });
       const allTabs = await chrome.tabs.query({});
-      if (tabIds.media === null && allTabs.length > 0) {
-        const first = allTabs[0];
-        if (first.url && first.url.startsWith(`${PROXY_BASE}/app`) && !first.url.includes("tab=disc")) {
-          tabIds.media = first.id;
-        }
+      let startKey = "";
+      let startUrl = "";
+      if (enabledFeatures.media) {
+        startKey = "media";
+        startUrl = MEDIA_URL;
+      } else if (enabledFeatures.gmail) {
+        startKey = "gmail";
+        startUrl = GMAIL_URL;
+      } else if (enabledFeatures.youtube) {
+        startKey = "youtube";
+        startUrl = YOUTUBE_URL;
       }
-      if (tabIds.media !== null) {
-        try {
-          const mTab = await chrome.tabs.get(tabIds.media);
-          if (mTab && mTab.url && mTab.url.startsWith(PROXY_BASE)) {
-            await chrome.tabs.update(mTab.id, { url: MEDIA_URL });
+      if (startKey) {
+        if (tabIds[startKey] === null && allTabs.length > 0) {
+          const first = allTabs[0];
+          if (first.url && first.url.startsWith(`${PROXY_BASE}/app`) && !first.url.includes("tab=disc")) {
+            tabIds[startKey] = first.id;
           }
-        } catch (_) {}
-      } else {
-        await ensureTab("media", MEDIA_URL, true);
+        }
+        if (tabIds[startKey] !== null) {
+          try {
+            const sTab = await chrome.tabs.get(tabIds[startKey]);
+            if (sTab && sTab.url && sTab.url.startsWith(PROXY_BASE)) {
+              await chrome.tabs.update(sTab.id, { url: startUrl });
+            }
+          } catch (_) {}
+        } else {
+          await ensureTab(startKey, startUrl, true);
+        }
       }
     }
   } catch (_) {}

@@ -158,6 +158,9 @@ notify_proxy_online() {
   local gw="${4:-}"
   local internet_ok="${5:-true}"
   local net_error="${6:-}"
+  if [[ "$online" == "true" ]]; then
+    ensure_avahi_daemon
+  fi
   local payload
   payload="{\"online\":${online},\"ssid\":\"$(json_escape "$ssid")\",\"ip\":\"$(json_escape "$ip")\",\"gw\":\"$(json_escape "$gw")\",\"internet_ok\":${internet_ok},\"error\":\"$(json_escape "$net_error")\"}"
   for _ in $(seq 1 40); do
@@ -230,6 +233,7 @@ import_external_wifi_config() {
 
   local ext_ssid=""
   local ext_pass=""
+  local enable_media="true"
   local enable_gmail="true"
   local enable_youtube="true"
   local enable_disc="true"
@@ -240,6 +244,10 @@ import_external_wifi_config() {
       ext_ssid="${BASH_REMATCH[1]}"
     elif [[ "$line" =~ ^[[:space:]]*(PASSWORD|PSK|PASS)=(.*)$ ]]; then
       ext_pass="${BASH_REMATCH[2]}"
+    elif [[ "$line" =~ ^[[:space:]]*(ENABLE_MEDIA|ENABLE_JELLYFIN)=(.*)$ ]]; then
+      local parsed
+      parsed="$(parse_bool "${BASH_REMATCH[2]}")"
+      [[ -n "$parsed" ]] && enable_media="$parsed"
     elif [[ "$line" =~ ^[[:space:]]*ENABLE_GMAIL=(.*)$ ]]; then
       local parsed
       parsed="$(parse_bool "${BASH_REMATCH[1]}")"
@@ -260,7 +268,7 @@ import_external_wifi_config() {
   done < "$wifi_file"
 
   cat > "$STATE_DIR/features.json" <<EOF
-{"gmail": ${enable_gmail}, "youtube": ${enable_youtube}, "disc": ${enable_disc}}
+{"media": ${enable_media}, "gmail": ${enable_gmail}, "youtube": ${enable_youtube}, "disc": ${enable_disc}}
 EOF
 
   if [[ "$efi_mounted_by_us" == "1" ]]; then
@@ -294,6 +302,22 @@ ensure_system_dbus() {
       /usr/bin/dbus-uuidgen --ensure 2>/dev/null || true
     fi
     /usr/bin/dbus-daemon --system --fork --nopidfile 2>/dev/null || true
+  fi
+}
+
+ensure_avahi_daemon() {
+  if [[ "$MOCK_MODE" == "1" ]]; then
+    return 0
+  fi
+  if [[ ! -x /usr/sbin/avahi-daemon ]]; then
+    return 0
+  fi
+  ensure_system_dbus
+  mkdir -p /run/avahi-daemon
+  if ! /usr/sbin/avahi-daemon --check 2>/dev/null; then
+    /usr/sbin/avahi-daemon --daemonize --no-rlimits 2>/dev/null || \
+      /usr/sbin/avahi-daemon --daemonize --no-rlimits --no-drop-root 2>/dev/null || true
+    usb_log "network" "started avahi-daemon for .local mDNS resolution"
   fi
 }
 

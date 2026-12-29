@@ -143,13 +143,13 @@ class ProxyState:
                 pass
 
     def get_features(self) -> dict[str, bool]:
-        features = {"gmail": True, "youtube": True, "disc": True}
+        features = {"media": True, "gmail": True, "youtube": True, "disc": True}
         feat_path = os.path.join(self.state_dir, "features.json")
         if os.path.isfile(feat_path):
             try:
                 with open(feat_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                for key in ("gmail", "youtube", "disc"):
+                for key in ("media", "gmail", "youtube", "disc"):
                     if isinstance(data.get(key), bool):
                         features[key] = data[key]
             except Exception:
@@ -172,7 +172,9 @@ class ProxyState:
                             parsed = _parse_bool(v)
                             if parsed is None:
                                 continue
-                            if k == "ENABLE_GMAIL":
+                            if k in ("ENABLE_MEDIA", "ENABLE_JELLYFIN"):
+                                features["media"] = parsed
+                            elif k == "ENABLE_GMAIL":
                                 features["gmail"] = parsed
                             elif k == "ENABLE_YOUTUBE":
                                 features["youtube"] = parsed
@@ -1125,11 +1127,11 @@ def format_wifi_status(ssid: str, signal_percent: int | None) -> str:
 
 def render_app_html(state: ProxyState, requested_tab: str = "") -> bytes:
     features = state.get_features()
-    needs_wifi = features["gmail"] or features["youtube"]
+    needs_wifi = features["media"] or features["gmail"] or features["youtube"]
     if not state.is_wifi_configured() and not (state.online and state.ip) and needs_wifi and not (requested_tab == "disc" and features["disc"]):
         return render_wifi_setup_html(features)
 
-    enabled_tabs = ["media"] + [t for t in ("gmail", "youtube", "disc") if features[t]]
+    enabled_tabs = [t for t in ("media", "gmail", "youtube", "disc") if features[t]]
     if requested_tab == "jellyfin":
         requested_tab = "media"
     if requested_tab in enabled_tabs:
@@ -1157,8 +1159,9 @@ def render_app_html(state: ProxyState, requested_tab: str = "") -> bytes:
     svg_wifi = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.2 6.2a8.5 8.5 0 0 1 11.6 0"/><path d="M4.6 8.9a5.2 5.2 0 0 1 6.8 0"/><circle cx="8" cy="12" r="1" fill="currentColor" stroke="none"/></svg>'
 
     tab_buttons = []
-    cls = "tab-btn active" if active_tab == "media" else "tab-btn"
-    tab_buttons.append(f'<button id="tab-btn-media" class="{cls}">{svg_media}<span>Jellyfin</span><kbd>F1</kbd></button>')
+    if features["media"]:
+        cls = "tab-btn active" if active_tab == "media" else "tab-btn"
+        tab_buttons.append(f'<button id="tab-btn-media" class="{cls}">{svg_media}<span>Jellyfin</span><kbd>F1</kbd></button>')
     if features["gmail"]:
         cls = "tab-btn active" if active_tab == "gmail" else "tab-btn"
         tab_buttons.append(f'<button id="tab-btn-gmail" class="{cls}">{svg_gmail}<span>Gmail</span><kbd>F2</kbd></button>')
@@ -1171,18 +1174,19 @@ def render_app_html(state: ProxyState, requested_tab: str = "") -> bytes:
     tabs_html = "\n      ".join(tab_buttons)
 
     panes = []
-    cls = "pane active" if active_tab == "media" else "pane"
-    panes.append(
-        f'<div id="pane-media" class="{cls}">\n'
-        '      <div class="disc-card">\n'
-        '        <h2>Jellyfin</h2>\n'
-        '        <div class="disc-meta">Local media library at <b>http://debian.local:8096/web/#/home</b></div>\n'
-        '        <div class="disc-actions">\n'
-        '          <a id="btn-open-media" class="disc-btn" href="http://debian.local:8096/web/#/home" style="text-decoration:none;display:inline-block;">Open Jellyfin</a>\n'
-        '        </div>\n'
-        '      </div>\n'
-        '    </div>'
-    )
+    if features["media"]:
+        cls = "pane active" if active_tab == "media" else "pane"
+        panes.append(
+            f'<div id="pane-media" class="{cls}">\n'
+            '      <div class="disc-card">\n'
+            '        <h2>Jellyfin</h2>\n'
+            '        <div class="disc-meta">Local media library at <b>http://debian.local:8096/web/#/home</b></div>\n'
+            '        <div class="disc-actions">\n'
+            '          <a id="btn-open-media" class="disc-btn" href="http://debian.local:8096/web/#/home" style="text-decoration:none;display:inline-block;">Open Jellyfin</a>\n'
+            '        </div>\n'
+            '      </div>\n'
+            '    </div>'
+        )
     if features["gmail"]:
         cls = "pane active" if active_tab == "gmail" else "pane"
         panes.append(f'<div id="pane-gmail" class="{cls}">\n      <div id="gmail-feed">{gmail_html}</div>\n    </div>')

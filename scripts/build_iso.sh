@@ -72,8 +72,11 @@ EOF
   echo "2. Installing Intel AC-3165 Wi-Fi firmware, Gen8 VA-API driver, iwd, seatd, xwayland, cage, chromium, mpv/disc libs..."
   chroot "$ROOTFS" apt-get update
   DEBIAN_FRONTEND=noninteractive INITRD=No chroot "$ROOTFS" apt-get install -y --no-install-recommends "${APT_KEEP_OPTS[@]}" \
-    firmware-iwlwifi intel-microcode iucode-tool wireless-regdb iproute2 i965-va-driver dbus iwd dhcpcd-base seatd xwayland cage chromium \
+    firmware-iwlwifi intel-microcode iucode-tool wireless-regdb iproute2 i965-va-driver dbus avahi-daemon libnss-mdns iwd dhcpcd-base seatd xwayland cage chromium \
     mpv libdvdnav4 libdvdread8 libbluray2 libaacs0 libbdplus0 eject alsa-utils
+  if [[ -f "$ROOTFS/etc/nsswitch.conf" ]] && ! grep -q "mdns4_minimal" "$ROOTFS/etc/nsswitch.conf"; then
+    sed -i 's/^hosts:.*/hosts:          files mdns4_minimal [NOTFOUND=return] dns/' "$ROOTFS/etc/nsswitch.conf"
+  fi
   if [[ "${ENABLE_LIBDVDCSS:-0}" == "1" ]]; then
     chroot "$ROOTFS" sh -c 'echo "libdvd-pkg libdvd-pkg/first-install note" | debconf-set-selections'
     chroot "$ROOTFS" sh -c 'echo "libdvd-pkg libdvd-pkg/build boolean true" | debconf-set-selections'

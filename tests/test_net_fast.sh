@@ -61,6 +61,7 @@ if ! echo "$status_json" | grep -q '"online": true'; then
 fi
 
 cat > "$TMP_DIR/wifi.txt" <<'EOF'
+ENABLE_MEDIA=false
 ENABLE_GMAIL=false
 ENABLE_YOUTUBE=0
 ENABLE_DISC=yes
@@ -74,12 +75,13 @@ python3 - "$TMP_DIR/features.json" <<'PYEOF'
 import json, sys
 with open(sys.argv[1], "r", encoding="utf-8") as f:
     data = json.load(f)
-assert data == {"gmail": False, "youtube": False, "disc": True}, data
+assert data == {"media": False, "gmail": False, "youtube": False, "disc": True}, data
 PYEOF
 
 cat > "$TMP_DIR/wifi.txt" <<'EOF'
 SSID=ExternalHome5G
 PASSWORD=SuperSecret123!
+ENABLE_MEDIA=true
 ENABLE_GMAIL=true
 ENABLE_YOUTUBE=false
 ENABLE_DISC=off
@@ -97,7 +99,7 @@ python3 - "$TMP_DIR/features.json" <<'PYEOF'
 import json, sys
 with open(sys.argv[1], "r", encoding="utf-8") as f:
     data = json.load(f)
-assert data == {"gmail": True, "youtube": False, "disc": False}, data
+assert data == {"media": True, "gmail": True, "youtube": False, "disc": False}, data
 PYEOF
 
 echo "test_net_fast: shutdown cache + boot preload + wifi.txt import + network.log + feature toggles + proxy online transition in ${elapsed}ms"

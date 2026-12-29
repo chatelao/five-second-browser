@@ -39,7 +39,7 @@
   const MEDIA_URL = "http://debian.local:8096/web/#/home";
   let isOnline = false;
   let hasRedirectedLive = false;
-  let enabledFeatures = { gmail: true, youtube: true, disc: true };
+  let enabledFeatures = { media: true, gmail: true, youtube: true, disc: true };
 
   function isExplicitDiscTab() {
     try {
@@ -57,7 +57,7 @@
 
     let target = "";
     let label = "";
-    if (preferredTab === "media" || preferredTab === "jellyfin") {
+    if ((preferredTab === "media" || preferredTab === "jellyfin") && enabledFeatures.media) {
       target = MEDIA_URL;
       label = "Jellyfin";
     } else if (preferredTab === "youtube" && enabledFeatures.youtube) {
@@ -67,8 +67,16 @@
       target = GMAIL_URL;
       label = "Gmail";
     } else if (!preferredTab) {
-      target = MEDIA_URL;
-      label = "Jellyfin";
+      if (enabledFeatures.media) {
+        target = MEDIA_URL;
+        label = "Jellyfin";
+      } else if (enabledFeatures.gmail) {
+        target = GMAIL_URL;
+        label = "Gmail";
+      } else if (enabledFeatures.youtube) {
+        target = YOUTUBE_URL;
+        label = "YouTube";
+      }
     }
     if (!target) return;
 
@@ -152,6 +160,7 @@
       .then(function (st) {
         if (st.features && typeof st.features === "object") {
           enabledFeatures = {
+            media: st.features.media !== false,
             gmail: st.features.gmail !== false,
             youtube: st.features.youtube !== false,
             disc: st.features.disc !== false
