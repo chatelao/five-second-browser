@@ -84,7 +84,7 @@ jobs:
       - name: Warm base Debian 12 rootfs cache
         if: steps.cache-rootfs.outputs.cache-hit != 'true'
         run: |
-          mkdir -p ~/.cache/base-rootfs
+          mkdir -p ~/.cache/base-rootfs build dist
           sudo ENABLE_LIBDVDCSS=1 \
             BASE_ROOTFS_ONLY=1 \
             BASE_ROOTFS_CACHE_TAR="$HOME/.cache/base-rootfs/bookworm-base.tar.lz4" \
