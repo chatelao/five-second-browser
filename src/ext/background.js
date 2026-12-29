@@ -43,8 +43,15 @@ async function ensureTab(name, url, activate) {
     try {
       const existing = await chrome.tabs.get(tabIds[name]);
       if (existing) {
-        if (activate) {
-          await chrome.tabs.update(existing.id, { active: true });
+        const needsNav =
+          url &&
+          !url.startsWith(PROXY_BASE) &&
+          (!existing.url || existing.url.startsWith(PROXY_BASE) || existing.url.startsWith("chrome-error://"));
+        const upd = {};
+        if (activate) upd.active = true;
+        if (needsNav) upd.url = url;
+        if (Object.keys(upd).length > 0) {
+          await chrome.tabs.update(existing.id, upd);
         }
         return existing;
       }
@@ -65,11 +72,12 @@ async function switchTo(name) {
   if (name in enabledFeatures && !enabledFeatures[name]) {
     return;
   }
+  const isOnline = onlineNotified || !!latestStatus.online;
   if (name === "media") {
-    const target = onlineNotified ? MEDIA_URL : `${PROXY_BASE}/app`;
+    const target = isOnline ? MEDIA_URL : `${PROXY_BASE}/app`;
     await ensureTab("media", target, true);
   } else if (name === "gmail") {
-    const target = onlineNotified ? GMAIL_URL : `${PROXY_BASE}/app?tab=gmail`;
+    const target = isOnline ? GMAIL_URL : `${PROXY_BASE}/app?tab=gmail`;
     await ensureTab("gmail", target, true);
   } else if (name === "youtube") {
     await ensureTab("youtube", YOUTUBE_URL, true);
@@ -102,12 +110,6 @@ async function pollProxyOnline() {
         disc: st.features.disc !== false
       };
     }
-    if (st.pending_tab) {
-      appLog("info", `switch_tab(${st.pending_tab}) via proxy`);
-      switchTo(st.pending_tab).catch((err) => {
-        appLog("error", `switch_tab(${st.pending_tab}) failed: ${err}`);
-      });
-    }
     if (st.online && !onlineNotified) {
       onlineNotified = true;
       appLog("info", "network online; launching enabled web tabs", {
@@ -115,37 +117,45 @@ async function pollProxyOnline() {
         ip: st.ip || "",
         features: enabledFeatures
       });
-      const allTabs = await chrome.tabs.query({});
-      let startKey = "";
-      let startUrl = "";
-      if (enabledFeatures.media) {
-        startKey = "media";
-        startUrl = MEDIA_URL;
-      } else if (enabledFeatures.gmail) {
-        startKey = "gmail";
-        startUrl = GMAIL_URL;
-      } else if (enabledFeatures.youtube) {
-        startKey = "youtube";
-        startUrl = YOUTUBE_URL;
-      }
-      if (startKey) {
-        if (tabIds[startKey] === null && allTabs.length > 0) {
-          const first = allTabs[0];
-          if (first.url && first.url.startsWith(`${PROXY_BASE}/app`) && !first.url.includes("tab=disc")) {
-            tabIds[startKey] = first.id;
+      if (!st.pending_tab) {
+        const allTabs = await chrome.tabs.query({});
+        let startKey = "";
+        let startUrl = "";
+        if (enabledFeatures.media) {
+          startKey = "media";
+          startUrl = MEDIA_URL;
+        } else if (enabledFeatures.gmail) {
+          startKey = "gmail";
+          startUrl = GMAIL_URL;
+        } else if (enabledFeatures.youtube) {
+          startKey = "youtube";
+          startUrl = YOUTUBE_URL;
+        }
+        if (startKey) {
+          if (tabIds[startKey] === null && allTabs.length > 0) {
+            const first = allTabs[0];
+            if (first.url && first.url.startsWith(`${PROXY_BASE}/app`) && !first.url.includes("tab=disc")) {
+              tabIds[startKey] = first.id;
+            }
+          }
+          if (tabIds[startKey] !== null) {
+            try {
+              const sTab = await chrome.tabs.get(tabIds[startKey]);
+              if (sTab && sTab.url && sTab.url.startsWith(PROXY_BASE)) {
+                await chrome.tabs.update(sTab.id, { url: startUrl });
+              }
+            } catch (_) {}
+          } else {
+            await ensureTab(startKey, startUrl, true);
           }
         }
-        if (tabIds[startKey] !== null) {
-          try {
-            const sTab = await chrome.tabs.get(tabIds[startKey]);
-            if (sTab && sTab.url && sTab.url.startsWith(PROXY_BASE)) {
-              await chrome.tabs.update(sTab.id, { url: startUrl });
-            }
-          } catch (_) {}
-        } else {
-          await ensureTab(startKey, startUrl, true);
-        }
       }
+    }
+    if (st.pending_tab) {
+      appLog("info", `switch_tab(${st.pending_tab}) via proxy`);
+      switchTo(st.pending_tab).catch((err) => {
+        appLog("error", `switch_tab(${st.pending_tab}) failed: ${err}`);
+      });
     }
   } catch (_) {}
 }

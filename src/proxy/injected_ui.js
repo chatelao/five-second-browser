@@ -41,13 +41,17 @@
   let hasRedirectedLive = false;
   let enabledFeatures = { media: true, gmail: true, youtube: true, disc: true };
 
-  function isExplicitDiscTab() {
+  function getRequestedTab() {
     try {
       if (typeof URLSearchParams !== "undefined") {
-        return new URLSearchParams(window.location.search).get("tab") === "disc";
+        return (new URLSearchParams(window.location.search).get("tab") || "").toLowerCase();
       }
     } catch (_) {}
-    return false;
+    return "";
+  }
+
+  function isExplicitDiscTab() {
+    return getRequestedTab() === "disc";
   }
 
   function maybeNavigateLive(preferredTab) {
@@ -55,18 +59,19 @@
     if (window.location.pathname !== "/app") return;
     if (!preferredTab && isExplicitDiscTab()) return;
 
+    const effectiveTab = preferredTab || getRequestedTab();
     let target = "";
     let label = "";
-    if ((preferredTab === "media" || preferredTab === "jellyfin") && enabledFeatures.media) {
+    if ((effectiveTab === "media" || effectiveTab === "jellyfin") && enabledFeatures.media) {
       target = MEDIA_URL;
       label = "Jellyfin";
-    } else if (preferredTab === "youtube" && enabledFeatures.youtube) {
+    } else if (effectiveTab === "youtube" && enabledFeatures.youtube) {
       target = YOUTUBE_URL;
       label = "YouTube";
-    } else if (preferredTab === "gmail" && enabledFeatures.gmail) {
+    } else if (effectiveTab === "gmail" && enabledFeatures.gmail) {
       target = GMAIL_URL;
       label = "Gmail";
-    } else if (!preferredTab) {
+    } else if (!effectiveTab) {
       if (enabledFeatures.media) {
         target = MEDIA_URL;
         label = "Jellyfin";
