@@ -208,7 +208,7 @@ echo "[iso-e2e] Installed SSD layout verified (EFI, root, fstab, GRUB, autoinsta
 # Enable serial console logging and software renderer fallback ONLY for the Phase 2 QEMU boot check
 sed -i -E 's/(quiet )?loglevel=[0-7]/loglevel=7 console=ttyS0,115200/g' "$MNT_DIR/boot/grub/grub.cfg"
 # shellcheck disable=SC2016
-sed -i '/export LIBSEAT_BACKEND=/a export WLR_RENDERER=pixman\nexport WLR_RENDERER_ALLOW_SOFTWARE=1\nmodprobe i915 2>&1 | while IFS= read -r line; do log_msg "modprobe i915: $line"; done || true' \
+sed -i '/export LIBSEAT_BACKEND=/a export WLR_RENDERER=pixman\nexport WLR_RENDERER_ALLOW_SOFTWARE=1\nexport STALL_TIMEOUT_SEC=60\nmodprobe i915 2>&1 | while IFS= read -r line; do log_msg "modprobe i915: $line"; done || true' \
   "$MNT_DIR/opt/5s-browser/bin/5s-browser-launch.sh"
 sync
 
@@ -264,6 +264,7 @@ GMAIL_SCREEN_STATS="(not captured)"
 YOUTUBE_SCREEN_STATS="(not captured)"
 LAST_SCREEN_STATS="(not captured)"
 NEXT_SCREEN_CHECK=0
+NEXT_F2_SEND=0
 
 FATAL_RE="Kernel panic|Invalid opcode|Attempted to kill init|Gave up waiting for root file system device|XDG_RUNTIME_DIR is not set|5s-init: browser (exited|killed)|Unable to create the wlroots backend|Unable to drop root|Cannot find Xwayland|Cannot create XWayland server|Unknown symbol in module"
 GMAIL_URL_RE="page loaded: https://(mail\.google\.com|accounts\.google\.com|consent\.google\.com)"
@@ -308,14 +309,21 @@ while (( SECONDS < DEADLINE )); do
       LAST_SCREEN_STATS="$SCREEN_OUT"
     fi
   fi
-  if [[ "$GMAIL_SCREEN_OK" == "1" && "$SENT_F2" == "0" && -S "$BOOT_QEMU_MON" ]]; then
-    F2_LINE_MARK="$(wc -l < "$BOOT_SERIAL" 2>/dev/null || echo 0)"
-    python3 "$ROOT_DIR/tests/verify_qemu_screen.py" --monitor "$BOOT_QEMU_MON" --sendkey f2 >/dev/null 2>&1 || true
-    SENT_F2=1
+  if [[ "$GMAIL_SCREEN_OK" == "1" && "$YOUTUBE_LOADED" == "0" && -S "$BOOT_QEMU_MON" ]] && (( SECONDS >= NEXT_F2_SEND )); then
+    if [[ "$SENT_F2" == "0" ]]; then
+      F2_LINE_MARK="$(wc -l < "$BOOT_SERIAL" 2>/dev/null || echo 0)"
+    fi
+    SEND_KEY="f2"
+    if (( SENT_F2 % 2 == 1 )); then
+      SEND_KEY="alt-2"
+    fi
+    KEY_OUT="$(python3 "$ROOT_DIR/tests/verify_qemu_screen.py" --monitor "$BOOT_QEMU_MON" --sendkey "$SEND_KEY" 2>&1 || true)"
+    SENT_F2=$((SENT_F2 + 1))
+    NEXT_F2_SEND=$((SECONDS + 10))
     NEXT_SCREEN_CHECK=$((SECONDS + 3))
-    echo "[iso-e2e] Sent F2 key via QEMU monitor to open YouTube..."
+    echo "[iso-e2e] Sent ${SEND_KEY} (#${SENT_F2}) via QEMU monitor to open YouTube: ${KEY_OUT}"
   fi
-  if [[ "$SENT_F2" == "1" && "$YOUTUBE_LOADED" == "0" ]]; then
+  if [[ "$SENT_F2" -gt 0 && "$YOUTUBE_LOADED" == "0" ]]; then
     if tail -n "+$((F2_LINE_MARK + 1))" "$BOOT_SERIAL" 2>/dev/null | grep -qE "$YOUTUBE_URL_RE"; then
       YOUTUBE_LOADED=1
       echo "[iso-e2e] YouTube page loaded: $(tail -n "+$((F2_LINE_MARK + 1))" "$BOOT_SERIAL" | grep -E "$YOUTUBE_URL_RE" | tail -n 1)"

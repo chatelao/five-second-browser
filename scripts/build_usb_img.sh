@@ -174,7 +174,7 @@ if [[ -f "$STAGE_ROOTFS/usr/share/initramfs-tools/scripts/init-top/udev" ]]; the
      "$STAGE_ROOTFS/etc/initramfs-tools/scripts/init-top/udev"
   sed -i 's/udevadm settle/udevadm settle --timeout=1/g' \
      "$STAGE_ROOTFS/etc/initramfs-tools/scripts/init-top/udev"
-  sed -i 's/udevadm trigger --type=devices --action=add/udevadm trigger --type=devices --action=add --subsystem-match=pci --subsystem-match=usb --subsystem-match=scsi --subsystem-match=block --subsystem-match=drm/g' \
+  sed -i 's/udevadm trigger --type=devices --action=add/udevadm trigger --type=devices --action=add --subsystem-match=pci --subsystem-match=usb --subsystem-match=scsi --subsystem-match=block --subsystem-match=drm --subsystem-match=input/g' \
      "$STAGE_ROOTFS/etc/initramfs-tools/scripts/init-top/udev"
   chmod +x "$STAGE_ROOTFS/etc/initramfs-tools/scripts/init-top/udev"
 fi

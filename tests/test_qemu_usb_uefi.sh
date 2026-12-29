@@ -149,7 +149,7 @@ fi
 # Enable serial console logging and software renderer fallback ONLY on the temporary test image copy
 sed -i -E 's/(quiet )?loglevel=[0-7]/loglevel=7 console=ttyS0,115200/g' "$MNT_DIR/boot/grub/grub.cfg"
 # shellcheck disable=SC2016
-sed -i '/export LIBSEAT_BACKEND=/a export WLR_RENDERER=pixman\nexport WLR_RENDERER_ALLOW_SOFTWARE=1\nmodprobe i915 2>&1 | while IFS= read -r line; do log_msg "modprobe i915: $line"; done || true' "$LAUNCH_SCRIPT"
+sed -i '/export LIBSEAT_BACKEND=/a export WLR_RENDERER=pixman\nexport WLR_RENDERER_ALLOW_SOFTWARE=1\nexport STALL_TIMEOUT_SEC=60\nmodprobe i915 2>&1 | while IFS= read -r line; do log_msg "modprobe i915: $line"; done || true' "$LAUNCH_SCRIPT"
 sync
 
 umount "$MNT_DIR/boot/efi"
@@ -205,6 +205,7 @@ GMAIL_SCREEN_STATS="(not captured)"
 YOUTUBE_SCREEN_STATS="(not captured)"
 LAST_SCREEN_STATS="(not captured)"
 NEXT_SCREEN_CHECK=0
+NEXT_F2_SEND=0
 
 FATAL_RE="Kernel panic|Invalid opcode|Attempted to kill init|XDG_RUNTIME_DIR is not set|5s-init: browser (exited|killed)|Unable to create the wlroots backend|Unable to drop root|Cannot find Xwayland|Cannot create XWayland server|Unknown symbol in module"
 GMAIL_URL_RE="page loaded: https://(mail\.google\.com|accounts\.google\.com|consent\.google\.com)"
@@ -249,14 +250,21 @@ while (( SECONDS < DEADLINE )); do
       LAST_SCREEN_STATS="$SCREEN_OUT"
     fi
   fi
-  if [[ "$GMAIL_SCREEN_OK" == "1" && "$SENT_F2" == "0" && -S "$QEMU_MON" ]]; then
-    F2_LINE_MARK="$(wc -l < "$SERIAL_LOG" 2>/dev/null || echo 0)"
-    python3 "$ROOT_DIR/tests/verify_qemu_screen.py" --monitor "$QEMU_MON" --sendkey f2 >/dev/null 2>&1 || true
-    SENT_F2=1
+  if [[ "$GMAIL_SCREEN_OK" == "1" && "$YOUTUBE_LOADED" == "0" && -S "$QEMU_MON" ]] && (( SECONDS >= NEXT_F2_SEND )); then
+    if [[ "$SENT_F2" == "0" ]]; then
+      F2_LINE_MARK="$(wc -l < "$SERIAL_LOG" 2>/dev/null || echo 0)"
+    fi
+    SEND_KEY="f2"
+    if (( SENT_F2 % 2 == 1 )); then
+      SEND_KEY="alt-2"
+    fi
+    KEY_OUT="$(python3 "$ROOT_DIR/tests/verify_qemu_screen.py" --monitor "$QEMU_MON" --sendkey "$SEND_KEY" 2>&1 || true)"
+    SENT_F2=$((SENT_F2 + 1))
+    NEXT_F2_SEND=$((SECONDS + 10))
     NEXT_SCREEN_CHECK=$((SECONDS + 3))
-    echo "[usb-uefi] Sent F2 key via QEMU monitor to open YouTube..."
+    echo "[usb-uefi] Sent ${SEND_KEY} (#${SENT_F2}) via QEMU monitor to open YouTube: ${KEY_OUT}"
   fi
-  if [[ "$SENT_F2" == "1" && "$YOUTUBE_LOADED" == "0" ]]; then
+  if [[ "$SENT_F2" -gt 0 && "$YOUTUBE_LOADED" == "0" ]]; then
     if tail -n "+$((F2_LINE_MARK + 1))" "$SERIAL_LOG" 2>/dev/null | grep -qE "$YOUTUBE_URL_RE"; then
       YOUTUBE_LOADED=1
       echo "[usb-uefi] YouTube page loaded: $(tail -n "+$((F2_LINE_MARK + 1))" "$SERIAL_LOG" | grep -E "$YOUTUBE_URL_RE" | tail -n 1)"

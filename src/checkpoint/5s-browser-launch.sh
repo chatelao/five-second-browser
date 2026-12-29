@@ -368,12 +368,13 @@ run_cage_tier() {
   fi
   CAGE_PID=$!
 
+  local stall_timeout="${STALL_TIMEOUT_SEC:-25}"
   (
-    # Defer USB log/debug flush until +25s; detect dead Chromium OR stalled first-app-served (dark screen)
-    sleep 25
+    # Defer USB log/debug flush until +stall_timeout; detect dead Chromium OR stalled first-app-served (dark screen)
+    sleep "$stall_timeout"
     if kill -0 "$CAGE_PID" 2>/dev/null; then
       if ! pidof chromium >/dev/null 2>&1; then
-        log_msg "5s-browser: watchdog: chromium not running after 25s (${tier}); last log lines:"
+        log_msg "5s-browser: watchdog: chromium not running after ${stall_timeout}s (${tier}); last log lines:"
         while IFS= read -r line; do
           log_msg "  [cage:${tier}] $line"
         done < <(tail -n 20 "$cage_log" 2>/dev/null || true)

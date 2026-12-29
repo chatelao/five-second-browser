@@ -166,6 +166,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (msg.type === "switch_tab" && msg.tab) {
+    appLog("info", `switch_tab(${msg.tab}) requested`);
     if (sender && sender.tab && sender.tab.url) {
       if (sender.tab.url.startsWith(PROXY_BASE) && !sender.tab.url.includes("tab=disc")) {
         tabIds.gmail = sender.tab.id;

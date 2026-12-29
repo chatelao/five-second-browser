@@ -130,7 +130,10 @@ class ProxyState:
             detail += f" {json.dumps(extra)}"
         self._write_log("apps.log", level, detail)
         if os.environ.get("MOCK_MODE", "0") != "1" and (
-            msg.startswith("page loaded:") or msg.startswith("navigation failed:")
+            msg.startswith("page loaded:")
+            or msg.startswith("navigation failed:")
+            or msg.startswith("opened ")
+            or msg.startswith("switch_tab")
         ):
             try:
                 with open("/dev/kmsg", "w", encoding="utf-8") as kf:
