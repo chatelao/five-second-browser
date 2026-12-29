@@ -582,7 +582,7 @@ try_wired_ethernet() {
     modprobe r8169 2>/dev/null || true
   fi
   local eth_if=""
-  for _ in $(seq 1 15); do
+  for _ in $(seq 1 40); do
     for p in /sys/class/net/*; do
       [[ -e "$p" ]] || continue
       local n="${p##*/}"
@@ -600,7 +600,7 @@ try_wired_ethernet() {
 
   ip link set "$eth_if" up 2>/dev/null || true
   local carrier="0"
-  for _ in $(seq 1 15); do
+  for _ in $(seq 1 25); do
     carrier="$(cat "/sys/class/net/${eth_if}/carrier" 2>/dev/null || echo 0)"
     [[ "$carrier" == "1" ]] && break
     sleep 0.1
@@ -616,7 +616,7 @@ try_wired_ethernet() {
 
   local cur_ip=""
   local cur_gw=""
-  for _ in $(seq 1 60); do
+  for _ in $(seq 1 75); do
     cur_ip="$(ip -4 -o addr show dev "$eth_if" 2>/dev/null | awk 'NR==1{print $4}' || true)"
     cur_gw="$(ip -4 route show default dev "$eth_if" 2>/dev/null | awk 'NR==1{print $3}' || true)"
     if [[ -n "$cur_ip" && -n "$cur_gw" ]]; then
@@ -670,6 +670,9 @@ do_boot() {
   fi
 
   if ! wait_for_wlan_if; then
+    if try_wired_ethernet; then
+      return 0
+    fi
     usb_log "network" "ERROR: no wireless interface (/sys/class/net/wl*) appeared within 15s"
     usb_log "network" "CONNECTION_ESTABLISHED=no (reason=no_wifi_interface)"
     notify_proxy_online "false" "" "" "" "false" "No Wi-Fi adapter detected"

@@ -74,6 +74,7 @@ class ProxyState:
         self.disc_manager = DiscManager(state_dir=self.state_dir)
         self._disc_monitor_started = False
         self._first_app_marked = False
+        self._pending_tab = ""
         self.log_proxy("info", f"cache_proxy started (port={port}, online={online}, state_dir={state_dir})")
 
     def ensure_disc_monitor(self) -> None:
@@ -1588,9 +1589,13 @@ def make_handler(state: ProxyState):
             if parsed.path == "/__5s__/status":
                 wifi = state.get_wifi_info(allow_subprocess=True)
                 prof_info = state.get_profiles_public()
+                with state.lock:
+                    pending_tab = state._pending_tab
+                    state._pending_tab = ""
                 payload = json.dumps(
                     {
                         "online": state.online,
+                        "pending_tab": pending_tab,
                         "cached_items": state.cached_count(),
                         "last_sync": state.last_sync,
                         "wifi_configured": state.is_wifi_configured(),
@@ -1665,6 +1670,19 @@ def make_handler(state: ProxyState):
         def do_POST(self):
             length = int(self.headers.get("Content-Length", "0") or "0")
             raw = self.rfile.read(length) if length > 0 else b"{}"
+            if self.path == "/__5s__/switch-tab":
+                try:
+                    data = json.loads(raw.decode("utf-8") or "{}")
+                except Exception:
+                    data = {}
+                tab = str(data.get("tab", "") or "").strip().lower()
+                if tab in ("gmail", "youtube", "disc", "media", "diag"):
+                    with state.lock:
+                        state._pending_tab = tab
+                    self._send(200, "application/json", json.dumps({"ok": True, "tab": tab}).encode("utf-8"))
+                else:
+                    self._send(400, "application/json", b'{"ok":false,"error":"invalid tab"}')
+                return
             if self.path == "/__5s__/net-online":
                 try:
                     data = json.loads(raw.decode("utf-8") or "{}")

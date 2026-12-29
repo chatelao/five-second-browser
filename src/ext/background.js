@@ -97,6 +97,12 @@ async function pollProxyOnline() {
         disc: st.features.disc !== false
       };
     }
+    if (st.pending_tab) {
+      appLog("info", `switch_tab(${st.pending_tab}) via proxy`);
+      switchTo(st.pending_tab).catch((err) => {
+        appLog("error", `switch_tab(${st.pending_tab}) failed: ${err}`);
+      });
+    }
     if (st.online && !onlineNotified) {
       onlineNotified = true;
       appLog("info", "network online; launching enabled web tabs", {

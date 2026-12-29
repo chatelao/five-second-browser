@@ -251,6 +251,15 @@ static void setup_pid1_mounts(void) {
     if (access("/lib/systemd/systemd-udevd", X_OK) == 0) {
         char *udevd_argv[] = {"/lib/systemd/systemd-udevd", "--daemon", NULL};
         (void)run_sync_cmd("/lib/systemd/systemd-udevd", udevd_argv);
+        if (access("/usr/bin/udevadm", X_OK) == 0) {
+            char *trig_fast_argv[] = {
+                "/usr/bin/udevadm", "trigger", "--type=devices", "--action=add",
+                "--subsystem-match=drm", "--subsystem-match=input", NULL
+            };
+            char *settle_fast_argv[] = {"/usr/bin/udevadm", "settle", "--timeout=1", NULL};
+            (void)run_sync_cmd("/usr/bin/udevadm", trig_fast_argv);
+            (void)run_sync_cmd("/usr/bin/udevadm", settle_fast_argv);
+        }
     }
 
     mkdir("/run/dbus", 0755);
