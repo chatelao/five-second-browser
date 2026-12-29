@@ -73,9 +73,14 @@ chmod 0644 "$DEB_ROOT/opt/5s-browser/ext/"*
 
 cp "$ROOT_DIR/src/config/grub-5s.cfg" "$DEB_ROOT/opt/5s-browser/config/grub-5s.cfg"
 cp "$ROOT_DIR/src/config/asound-5s.conf" "$DEB_ROOT/opt/5s-browser/config/asound-5s.conf"
-mkdir -p "$DEB_ROOT/etc/chromium/policies/managed"
+mkdir -p "$DEB_ROOT/etc/chromium/policies/managed" "$DEB_ROOT/etc/udev/rules.d"
 cp "$ROOT_DIR/src/config/chromium-policy.json" "$DEB_ROOT/etc/chromium/policies/managed/5s-family.json"
 chmod 0644 "$DEB_ROOT/etc/chromium/policies/managed/5s-family.json"
+cat > "$DEB_ROOT/etc/udev/rules.d/99-5s-dri.rules" <<'EOF'
+# Ensure kiosk user (Cage + Chromium Mesa/EGL/VAAPI) always has access to DRM render nodes
+SUBSYSTEM=="drm", KERNEL=="renderD*", MODE="0666"
+EOF
+chmod 0644 "$DEB_ROOT/etc/udev/rules.d/99-5s-dri.rules"
 printf '%s\n' "$VERSION" > "$DEB_ROOT/opt/5s-browser/VERSION"
 chmod 0644 "$DEB_ROOT/opt/5s-browser/VERSION"
 sed -E "s/5s-browser-[0-9]+\.[0-9]+\.[0-9]+/5s-browser-${VERSION}/g; s/5s-browser_[0-9]+\.[0-9]+\.[0-9]+/5s-browser_${VERSION}/g" \

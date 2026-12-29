@@ -224,6 +224,15 @@ fi
 export LIBSEAT_BACKEND="${LIBSEAT_BACKEND:-$DEFAULT_LIBSEAT_BACKEND}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR}/bus}"
 
+if command -v dbus-daemon >/dev/null 2>&1 && [[ ! -S "${XDG_RUNTIME_DIR}/bus" ]]; then
+  if [[ "$EUID" -eq 0 && -n "$RUN_UID" ]] && command -v setpriv >/dev/null 2>&1; then
+    setpriv --reuid="$RUN_UID" --regid="$RUN_GID" --init-groups \
+      dbus-daemon --session --address="unix:path=${XDG_RUNTIME_DIR}/bus" --fork --nopidfile 2>/dev/null || true
+  else
+    dbus-daemon --session --address="unix:path=${XDG_RUNTIME_DIR}/bus" --fork --nopidfile 2>/dev/null || true
+  fi
+fi
+
 if [[ ! -e /dev/dri/card0 && ! -e /dev/dri/card1 ]] && command -v modprobe >/dev/null 2>&1; then
   log_msg "5s-browser: running modprobe i915..."
   modprobe i915 2>&1 | while IFS= read -r line; do log_msg "modprobe i915: $line"; done || true
@@ -242,8 +251,8 @@ done
 if [[ "$EUID" -eq 0 && -n "$RUN_GID" ]]; then
   for _rn in /dev/dri/renderD*; do
     [[ -e "$_rn" ]] || continue
-    chgrp "$RUN_GID" "$_rn" 2>/dev/null || chmod 0666 "$_rn" 2>/dev/null || true
-    chmod g+rw "$_rn" 2>/dev/null || true
+    chgrp "$RUN_GID" "$_rn" 2>/dev/null || true
+    chmod 0666 "$_rn" 2>/dev/null || chmod g+rw "$_rn" 2>/dev/null || true
   done
 fi
 
@@ -360,15 +369,29 @@ run_cage_tier() {
   CAGE_PID=$!
 
   (
-    # Defer USB log/debug flush until +30s and only mount FAT32 rw if chromium failed to start
-    sleep 30
+    # Defer USB log/debug flush until +25s; detect dead Chromium OR stalled first-app-served (dark screen)
+    sleep 25
     if kill -0 "$CAGE_PID" 2>/dev/null; then
       if ! pidof chromium >/dev/null 2>&1; then
-        log_msg "5s-browser: watchdog: chromium not running after 30s (${tier}); last log lines:"
+        log_msg "5s-browser: watchdog: chromium not running after 25s (${tier}); last log lines:"
         while IFS= read -r line; do
           log_msg "  [cage:${tier}] $line"
         done < <(tail -n 20 "$cage_log" 2>/dev/null || true)
-        dump_debug_log "30s-${tier}"
+        dump_debug_log "25s-dead-${tier}"
+        if [[ "$tier" != "x11-software" ]]; then
+          log_msg "5s-browser: watchdog: stopping tier '${tier}' to trigger fallback"
+          kill "$CAGE_PID" 2>/dev/null || true
+        fi
+      elif [[ -f /run/5s-boot-marks && ! -f /run/5s-first-app-served ]]; then
+        log_msg "5s-browser: watchdog: /app not loaded after 25s (${tier}); last log lines:"
+        while IFS= read -r line; do
+          log_msg "  [cage:${tier}] $line"
+        done < <(tail -n 20 "$cage_log" 2>/dev/null || true)
+        dump_debug_log "25s-stalled-${tier}"
+        if [[ "$tier" != "x11-software" ]]; then
+          log_msg "5s-browser: watchdog: killing stalled tier '${tier}' to trigger fallback"
+          kill "$CAGE_PID" 2>/dev/null || true
+        fi
       fi
     fi
   ) >/dev/null 2>&1 &

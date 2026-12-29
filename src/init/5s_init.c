@@ -269,8 +269,8 @@ static pid_t spawn_udev_trigger_async(void) {
         if (nice(10) == -1 && errno != 0) {
             /* Best-effort priority adjustment */
         }
-        char *trig_sub_argv[] = {"/usr/bin/udevadm", "trigger", "--type=subsystems", "--action=add", NULL};
-        char *trig_dev_argv[] = {"/usr/bin/udevadm", "trigger", "--type=devices", "--action=add", NULL};
+        char *trig_sub_argv[] = {"/usr/bin/udevadm", "trigger", "--type=subsystems", "--action=add", "--subsystem-nomatch=drm", NULL};
+        char *trig_dev_argv[] = {"/usr/bin/udevadm", "trigger", "--type=devices", "--action=add", "--subsystem-nomatch=drm", NULL};
         (void)run_sync_cmd("/usr/bin/udevadm", trig_sub_argv);
         (void)run_sync_cmd("/usr/bin/udevadm", trig_dev_argv);
         _exit(0);

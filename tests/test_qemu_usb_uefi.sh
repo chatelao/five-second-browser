@@ -157,6 +157,10 @@ umount "$MNT_DIR"
 losetup -d "$LOOP_DEV"
 LOOP_DEV=""
 
+QEMU_MON="$WORK_DIR/qemu-monitor.sock"
+SCREEN_PPM="$WORK_DIR/screen.ppm"
+BOOT_TIMEOUT_SEC="${BOOT_TIMEOUT_SEC:-180}"
+
 QEMU_ARGS=(
   -machine q35
   -cpu "qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt,-avx,-avx2"
@@ -166,6 +170,7 @@ QEMU_ARGS=(
   -display none
   -net none
   -serial "file:${SERIAL_LOG}"
+  -monitor "unix:${QEMU_MON},server,nowait"
   -no-reboot
   -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}"
   -device "qemu-xhci,id=xhci"
@@ -178,16 +183,19 @@ if [[ -n "$OVMF_VARS" ]]; then
   QEMU_ARGS+=(-drive "if=pflash,format=raw,file=${WORK_DIR}/OVMF_VARS.fd")
 fi
 
-echo "[usb-uefi] Booting USB 3.0 image under OVMF UEFI (Pentium 3825U 4C/4GB -avx,-avx2)..."
+echo "[usb-uefi] Booting USB 3.0 image under OVMF UEFI (Pentium 3825U 4C/4GB -avx,-avx2, timeout ${BOOT_TIMEOUT_SEC}s)..."
 : > "$SERIAL_LOG"
 qemu-system-x86_64 "${QEMU_ARGS[@]}" >/dev/null 2>&1 &
 QEMU_PID=$!
 
-DEADLINE=$((SECONDS + 90))
+DEADLINE=$((SECONDS + BOOT_TIMEOUT_SEC))
 BOOTED_KERNEL=0
 RAN_ZRAM_INIT=0
 STARTED_BROWSER=0
-VERIFIED_BROWSER=0
+FIRST_APP_SERVED=0
+VERIFIED_SCREEN=0
+LAST_SCREEN_STATS="(not captured)"
+NEXT_SCREEN_CHECK=0
 
 FATAL_RE="Kernel panic|Invalid opcode|Attempted to kill init|XDG_RUNTIME_DIR is not set|5s-init: browser (exited|killed)|Unable to create the wlroots backend|Unable to drop root|Cannot find Xwayland|Cannot create XWayland server|Unknown symbol in module"
 
@@ -206,20 +214,23 @@ while (( SECONDS < DEADLINE )); do
   if grep -qE "zram0: (detected capacity change|configured)|Adding .* swap on /dev/zram0" "$SERIAL_LOG" 2>/dev/null; then
     RAN_ZRAM_INIT=1
   fi
-  if [[ "$VERIFIED_BROWSER" == "0" ]] && grep -q "5s-browser: starting Cage + Chromium" "$SERIAL_LOG" 2>/dev/null; then
+  if grep -q "5s-browser: starting Cage + Chromium" "$SERIAL_LOG" 2>/dev/null; then
     STARTED_BROWSER=1
-    sleep 10
-    if grep -qE "$FATAL_RE" "$SERIAL_LOG" 2>/dev/null; then
-      echo "ERROR: Fatal browser/wlroots/module failure detected after launch:" >&2
-      tail -n 60 "$SERIAL_LOG" >&2 || true
-      exit 1
-    fi
-    VERIFIED_BROWSER=1
-    if grep -qE "zram0: (detected capacity change|configured)|Adding .* swap on /dev/zram0" "$SERIAL_LOG" 2>/dev/null; then
-      RAN_ZRAM_INIT=1
+  fi
+  if grep -q "5s-browser: first /app served" "$SERIAL_LOG" 2>/dev/null; then
+    FIRST_APP_SERVED=1
+  fi
+  if [[ "$STARTED_BROWSER" == "1" && "$VERIFIED_SCREEN" == "0" && -S "$QEMU_MON" ]] && (( SECONDS >= NEXT_SCREEN_CHECK )); then
+    NEXT_SCREEN_CHECK=$((SECONDS + 3))
+    if SCREEN_OUT="$(python3 "$ROOT_DIR/tests/verify_qemu_screen.py" --monitor "$QEMU_MON" --out "$SCREEN_PPM" 2>&1)"; then
+      LAST_SCREEN_STATS="$SCREEN_OUT"
+      VERIFIED_SCREEN=1
+      echo "[usb-uefi] Virtual display verified: ${LAST_SCREEN_STATS}"
+    else
+      LAST_SCREEN_STATS="$SCREEN_OUT"
     fi
   fi
-  if [[ "$BOOTED_KERNEL" == "1" && "$RAN_ZRAM_INIT" == "1" && "$VERIFIED_BROWSER" == "1" ]]; then
+  if [[ "$BOOTED_KERNEL" == "1" && "$RAN_ZRAM_INIT" == "1" && "$STARTED_BROWSER" == "1" && "$FIRST_APP_SERVED" == "1" && "$VERIFIED_SCREEN" == "1" ]]; then
     break
   fi
   sleep 1
@@ -229,10 +240,10 @@ kill "$QEMU_PID" 2>/dev/null || true
 wait "$QEMU_PID" 2>/dev/null || true
 QEMU_PID=""
 
-if [[ "$BOOTED_KERNEL" != "1" || "$RAN_ZRAM_INIT" != "1" || "$STARTED_BROWSER" != "1" ]]; then
-  echo "ERROR: USB 3.0 UEFI boot verification timed out (BOOTED_KERNEL=$BOOTED_KERNEL RAN_ZRAM_INIT=$RAN_ZRAM_INIT STARTED_BROWSER=$STARTED_BROWSER)" >&2
+if [[ "$BOOTED_KERNEL" != "1" || "$RAN_ZRAM_INIT" != "1" || "$STARTED_BROWSER" != "1" || "$FIRST_APP_SERVED" != "1" || "$VERIFIED_SCREEN" != "1" ]]; then
+  echo "ERROR: USB 3.0 UEFI boot verification timed out (BOOTED_KERNEL=$BOOTED_KERNEL RAN_ZRAM_INIT=$RAN_ZRAM_INIT STARTED_BROWSER=$STARTED_BROWSER FIRST_APP_SERVED=$FIRST_APP_SERVED VERIFIED_SCREEN=$VERIFIED_SCREEN last_screen=${LAST_SCREEN_STATS})" >&2
   tail -n 80 "$SERIAL_LOG" >&2 || true
   exit 1
 fi
 
-echo "PASS: OVMF UEFI + qemu-xhci USB 3.0 boot test passed (GRUB2 -> kernel -> 5s-init -> zram0 active on Pentium 3825U -avx,-avx2)."
+echo "PASS: OVMF UEFI + qemu-xhci USB 3.0 boot test passed (GRUB2 -> kernel -> 5s-init -> zram0 -> browser /app rendered on virtual screen: ${LAST_SCREEN_STATS})."

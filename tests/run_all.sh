@@ -12,6 +12,7 @@ TESTS=(
   "bash tests/test_net_fast.sh"
   "bash tests/test_checkpoint.sh"
   "bash tests/test_release_bundle.sh"
+  "python3 tests/test_verify_qemu_screen.py"
 )
 
 now_ms() {

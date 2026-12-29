@@ -7,7 +7,7 @@ VERSION="${VERSION:-$(tr -d '[:space:]' < "$ROOT_DIR/VERSION")}"
 ISO_PATH="${ISO_PATH:-$ROOT_DIR/dist/5s-browser-${VERSION}-amd64.iso}"
 TARGET_SIZE="${TARGET_SIZE:-4G}"
 INSTALL_TIMEOUT_SEC="${INSTALL_TIMEOUT_SEC:-420}"
-BOOT_TIMEOUT_SEC="${BOOT_TIMEOUT_SEC:-120}"
+BOOT_TIMEOUT_SEC="${BOOT_TIMEOUT_SEC:-180}"
 
 skip_or_fail() {
   local msg="$1"
@@ -218,6 +218,9 @@ losetup -d "$LOOP_DEV"
 LOOP_DEV=""
 
 # Phase 2: Cold-boot the installed SATA SSD with the ISO removed and a fresh OVMF NVRAM
+BOOT_QEMU_MON="$WORK_DIR/qemu-boot-monitor.sock"
+BOOT_SCREEN_PPM="$WORK_DIR/boot-screen.ppm"
+
 BOOT_QEMU_ARGS=(
   -machine q35
   -cpu "qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt,-avx,-avx2"
@@ -227,6 +230,7 @@ BOOT_QEMU_ARGS=(
   -display none
   -net none
   -serial "file:${BOOT_SERIAL}"
+  -monitor "unix:${BOOT_QEMU_MON},server,nowait"
   -no-reboot
   -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}"
   -drive "id=ssd,if=none,format=raw,file=${TARGET_IMG}"
@@ -247,7 +251,10 @@ DEADLINE=$((SECONDS + BOOT_TIMEOUT_SEC))
 BOOTED_KERNEL=0
 RAN_ZRAM_INIT=0
 STARTED_BROWSER=0
-VERIFIED_BROWSER=0
+FIRST_APP_SERVED=0
+VERIFIED_SCREEN=0
+LAST_SCREEN_STATS="(not captured)"
+NEXT_SCREEN_CHECK=0
 
 FATAL_RE="Kernel panic|Invalid opcode|Attempted to kill init|Gave up waiting for root file system device|XDG_RUNTIME_DIR is not set|5s-init: browser (exited|killed)|Unable to create the wlroots backend|Unable to drop root|Cannot find Xwayland|Cannot create XWayland server|Unknown symbol in module"
 
@@ -266,20 +273,23 @@ while (( SECONDS < DEADLINE )); do
   if grep -qE "zram0: (detected capacity change|configured)|Adding .* swap on /dev/zram0" "$BOOT_SERIAL" 2>/dev/null; then
     RAN_ZRAM_INIT=1
   fi
-  if [[ "$VERIFIED_BROWSER" == "0" ]] && grep -q "5s-browser: starting Cage + Chromium" "$BOOT_SERIAL" 2>/dev/null; then
+  if grep -q "5s-browser: starting Cage + Chromium" "$BOOT_SERIAL" 2>/dev/null; then
     STARTED_BROWSER=1
-    sleep 10
-    if grep -qE "$FATAL_RE" "$BOOT_SERIAL" 2>/dev/null; then
-      echo "ERROR: Fatal browser/wlroots/module failure detected after launch on reboot:" >&2
-      tail -n 80 "$BOOT_SERIAL" >&2 || true
-      exit 1
-    fi
-    VERIFIED_BROWSER=1
-    if grep -qE "zram0: (detected capacity change|configured)|Adding .* swap on /dev/zram0" "$BOOT_SERIAL" 2>/dev/null; then
-      RAN_ZRAM_INIT=1
+  fi
+  if grep -q "5s-browser: first /app served" "$BOOT_SERIAL" 2>/dev/null; then
+    FIRST_APP_SERVED=1
+  fi
+  if [[ "$STARTED_BROWSER" == "1" && "$VERIFIED_SCREEN" == "0" && -S "$BOOT_QEMU_MON" ]] && (( SECONDS >= NEXT_SCREEN_CHECK )); then
+    NEXT_SCREEN_CHECK=$((SECONDS + 3))
+    if SCREEN_OUT="$(python3 "$ROOT_DIR/tests/verify_qemu_screen.py" --monitor "$BOOT_QEMU_MON" --out "$BOOT_SCREEN_PPM" 2>&1)"; then
+      LAST_SCREEN_STATS="$SCREEN_OUT"
+      VERIFIED_SCREEN=1
+      echo "[iso-e2e] Virtual display verified: ${LAST_SCREEN_STATS}"
+    else
+      LAST_SCREEN_STATS="$SCREEN_OUT"
     fi
   fi
-  if [[ "$BOOTED_KERNEL" == "1" && "$RAN_ZRAM_INIT" == "1" && "$VERIFIED_BROWSER" == "1" ]]; then
+  if [[ "$BOOTED_KERNEL" == "1" && "$RAN_ZRAM_INIT" == "1" && "$STARTED_BROWSER" == "1" && "$FIRST_APP_SERVED" == "1" && "$VERIFIED_SCREEN" == "1" ]]; then
     break
   fi
   sleep 1
@@ -289,10 +299,10 @@ kill "$QEMU_PID" 2>/dev/null || true
 wait "$QEMU_PID" 2>/dev/null || true
 QEMU_PID=""
 
-if [[ "$BOOTED_KERNEL" != "1" || "$RAN_ZRAM_INIT" != "1" || "$STARTED_BROWSER" != "1" ]]; then
-  echo "ERROR: Installed SSD reboot verification timed out (BOOTED_KERNEL=$BOOTED_KERNEL RAN_ZRAM_INIT=$RAN_ZRAM_INIT STARTED_BROWSER=$STARTED_BROWSER)" >&2
+if [[ "$BOOTED_KERNEL" != "1" || "$RAN_ZRAM_INIT" != "1" || "$STARTED_BROWSER" != "1" || "$FIRST_APP_SERVED" != "1" || "$VERIFIED_SCREEN" != "1" ]]; then
+  echo "ERROR: Installed SSD reboot verification timed out (BOOTED_KERNEL=$BOOTED_KERNEL RAN_ZRAM_INIT=$RAN_ZRAM_INIT STARTED_BROWSER=$STARTED_BROWSER FIRST_APP_SERVED=$FIRST_APP_SERVED VERIFIED_SCREEN=$VERIFIED_SCREEN last_screen=${LAST_SCREEN_STATS})" >&2
   tail -n 80 "$BOOT_SERIAL" >&2 || true
   exit 1
 fi
 
-echo "PASS: ISO unattended install + OVMF UEFI reboot E2E test passed (ISO -> SSD install -> GRUB2 -> kernel -> 5s-init -> zram0 -> browser on Pentium 3825U -avx,-avx2)."
+echo "PASS: ISO unattended install + OVMF UEFI reboot E2E test passed (ISO -> SSD install -> GRUB2 -> kernel -> 5s-init -> zram0 -> browser /app rendered on virtual screen: ${LAST_SCREEN_STATS})."

@@ -102,6 +102,11 @@ class ProxyState:
                         up = uf.read().strip().split()[0]
                     with open("/run/5s-boot-marks", "a", encoding="utf-8") as mf:
                         mf.write(f"first_app_served_uptime={up}\n")
+                    try:
+                        with open("/dev/kmsg", "w", encoding="utf-8") as kf:
+                            kf.write(f"<6>5s-browser: first /app served (uptime={up}s)\n")
+                    except OSError:
+                        pass
         except OSError:
             pass
 
