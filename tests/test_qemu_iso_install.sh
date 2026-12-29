@@ -85,8 +85,16 @@ mkdir -p "$MNT_DIR"
 
 # Phase 1: Boot the live ISO under OVMF UEFI and let iso-autoinstall.sh install to the blank SATA SSD.
 # With -no-reboot, QEMU exits automatically when iso-autoinstall.sh finishes and runs "reboot -f".
+QEMU_MACHINE="q35"
+if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+  QEMU_MACHINE="q35,accel=kvm"
+  echo "[iso-e2e] Using KVM hardware acceleration (/dev/kvm)"
+else
+  echo "[iso-e2e] /dev/kvm unavailable; falling back to QEMU TCG software emulation"
+fi
+
 INSTALL_QEMU_ARGS=(
-  -machine q35
+  -machine "$QEMU_MACHINE"
   -cpu "qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt,-avx,-avx2"
   -smp 4
   -m 4096
@@ -96,7 +104,7 @@ INSTALL_QEMU_ARGS=(
   -serial "file:${INSTALL_SERIAL}"
   -no-reboot
   -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}"
-  -drive "id=ssd,if=none,format=raw,file=${TARGET_IMG}"
+  -drive "id=ssd,if=none,format=raw,cache=unsafe,file=${TARGET_IMG}"
   -device "ide-hd,bus=ide.0,drive=ssd,bootindex=2"
   -drive "id=liveiso,if=none,format=raw,readonly=on,file=${ISO_PATH}"
   -device "ide-cd,bus=ide.1,drive=liveiso,bootindex=1"
@@ -223,7 +231,7 @@ BOOT_SCREEN_PPM="$WORK_DIR/boot-screen.ppm"
 PROXY_FWD_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
 
 BOOT_QEMU_ARGS=(
-  -machine q35
+  -machine "$QEMU_MACHINE"
   -cpu "qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt,-avx,-avx2"
   -smp 4
   -m 4096
@@ -235,7 +243,7 @@ BOOT_QEMU_ARGS=(
   -monitor "unix:${BOOT_QEMU_MON},server,nowait"
   -no-reboot
   -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}"
-  -drive "id=ssd,if=none,format=raw,file=${TARGET_IMG}"
+  -drive "id=ssd,if=none,format=raw,cache=unsafe,file=${TARGET_IMG}"
   -device "ide-hd,bus=ide.0,drive=ssd,bootindex=1"
 )
 

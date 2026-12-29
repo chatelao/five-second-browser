@@ -120,13 +120,25 @@ jobs:
           sudo VERSION="$REL_VERSION" BUILD_TAG="$REL_TAG" BUILD_SHA="${GITHUB_SHA:-}" ENABLE_LIBDVDCSS=1 BASE_ROOTFS="$PWD/build/iso_work/rootfs" bash scripts/build_usb_img.sh
           IPXE_SRC_DIR="$HOME/.cache/ipxe-src" bash scripts/build_ipxe_usb.sh
 
-      - name: Upload release artifacts
+      - name: Upload ISO artifact
         uses: actions/upload-artifact@v4
         with:
-          name: release-dist
+          name: release-iso
+          path: dist/*.iso
+          retention-days: 1
+
+      - name: Upload USB image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-usb
+          path: dist/*.img.xz
+          retention-days: 1
+
+      - name: Upload extra release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-extra
           path: |
-            dist/*.img.xz
-            dist/*.iso
             dist/5s-browser_*_amd64.deb
             dist/5s-browser-ipxe.efi
             dist/5s-browser-netboot-*
@@ -142,10 +154,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download release artifacts
+      - name: Download USB release artifact
         uses: actions/download-artifact@v4
         with:
-          name: release-dist
+          name: release-usb
           path: dist
 
       - name: Install QEMU test dependencies
@@ -164,10 +176,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download release artifacts
+      - name: Download ISO release artifact
         uses: actions/download-artifact@v4
         with:
-          name: release-dist
+          name: release-iso
           path: dist
 
       - name: Install QEMU test dependencies
@@ -188,7 +200,8 @@ jobs:
       - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
-          name: release-dist
+          pattern: release-*
+          merge-multiple: true
           path: dist
 
       - name: Publish GitHub Release

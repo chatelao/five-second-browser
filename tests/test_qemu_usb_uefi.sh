@@ -162,8 +162,16 @@ SCREEN_PPM="$WORK_DIR/screen.ppm"
 BOOT_TIMEOUT_SEC="${BOOT_TIMEOUT_SEC:-240}"
 PROXY_FWD_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
 
+QEMU_MACHINE="q35"
+if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+  QEMU_MACHINE="q35,accel=kvm"
+  echo "[usb-uefi] Using KVM hardware acceleration (/dev/kvm)"
+else
+  echo "[usb-uefi] /dev/kvm unavailable; falling back to QEMU TCG software emulation"
+fi
+
 QEMU_ARGS=(
-  -machine q35
+  -machine "$QEMU_MACHINE"
   -cpu "qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt,-avx,-avx2"
   -smp 4
   -m 4096
@@ -176,7 +184,7 @@ QEMU_ARGS=(
   -no-reboot
   -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}"
   -device "qemu-xhci,id=xhci"
-  -drive "id=usbstick,if=none,format=raw,file=${TEST_IMG}"
+  -drive "id=usbstick,if=none,format=raw,cache=unsafe,file=${TEST_IMG}"
   -device "usb-storage,bus=xhci.0,drive=usbstick,bootindex=1"
 )
 
