@@ -228,8 +228,8 @@ BOOT_QEMU_ARGS=(
   -m 4096
   -vga virtio
   -display none
-  -netdev user,id=net0
-  -device virtio-net-pci,netdev=net0
+  -netdev "user,id=net0"
+  -device "virtio-net-pci,netdev=net0"
   -serial "file:${BOOT_SERIAL}"
   -monitor "unix:${BOOT_QEMU_MON},server,nowait"
   -no-reboot
