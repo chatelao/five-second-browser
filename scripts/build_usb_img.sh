@@ -286,7 +286,7 @@ umount "$STAGE_ROOTFS/proc"
 umount "$STAGE_ROOTFS/dev"
 
 echo "4. Building fast-decompression SquashFS rootfs (LZ4)..."
-if mksquashfs "$STAGE_ROOTFS" "$SQFS_FILE" -e boot -comp lz4 -Xhc -noappend 2>/dev/null; then
+if mksquashfs "$STAGE_ROOTFS" "$SQFS_FILE" -e boot -comp lz4 -noappend 2>/dev/null; then
   true
 elif mksquashfs "$STAGE_ROOTFS" "$SQFS_FILE" -e boot -comp zstd -Xcompression-level 3 -noappend 2>/dev/null; then
   true
@@ -366,7 +366,7 @@ cleanup
 trap - EXIT
 
 echo "7. Compressing portable USB/SD image with xz..."
-xz -T0 -6 -c "$IMG_RAW" > "$IMG_XZ"
+xz -T0 -2 -c "$IMG_RAW" > "$IMG_XZ"
 rm -f "$IMG_RAW"
 
 (

@@ -1,0 +1,98 @@
+name: Warm Release Cache
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'scripts/build_iso.sh'
+      - 'scripts/trim_rootfs.sh'
+      - 'scripts/build_ipxe_usb.sh'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/warm-release-cache.yml'
+  schedule:
+    # Refresh monthly when MONTH rolls over in ROOTFS_HASH
+    - cron: '0 3 1 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: warm-release-cache
+  cancel-in-progress: true
+
+jobs:
+  warm-cache:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute release cache keys
+        id: meta
+        run: |
+          MONTH="$(date -u +%Y-%m)"
+          ROOTFS_HASH="$(
+            {
+              echo "ENABLE_LIBDVDCSS=1"
+              echo "MONTH=$MONTH"
+              grep -E '(--include=|firmware-iwlwifi|mpv libdvdnav4|deb http://)' scripts/build_iso.sh
+              cat scripts/trim_rootfs.sh
+            } | sha256sum | cut -c1-16
+          )"
+          echo "rootfs_hash=$ROOTFS_HASH" >> "$GITHUB_OUTPUT"
+          echo "month=$MONTH" >> "$GITHUB_OUTPUT"
+
+      - name: Cache APT packages (runner)
+        id: cache-apt
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/apt-archives
+          key: ${{ runner.os }}-apt-release-${{ hashFiles('.github/workflows/release.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-apt-release-
+
+      - name: Cache base Debian 12 rootfs
+        id: cache-rootfs
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/base-rootfs
+          key: ${{ runner.os }}-base-rootfs-bookworm-${{ steps.meta.outputs.rootfs_hash }}
+
+      - name: Cache compiled iPXE EFI binary
+        id: cache-ipxe
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ipxe-bin
+          key: ${{ runner.os }}-ipxe-efi-${{ hashFiles('scripts/build_ipxe_usb.sh') }}
+
+      - name: Warm runner APT cache
+        if: steps.cache-apt.outputs.cache-hit != 'true' || steps.cache-rootfs.outputs.cache-hit != 'true' || steps.cache-ipxe.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.cache/apt-archives/partial
+          sudo rm -f /etc/apt/apt.conf.d/docker-clean
+          sudo apt-get update
+          sudo apt-get install -y \
+            -o Dir::Cache::archives="$HOME/.cache/apt-archives" \
+            -o APT::Keep-Downloaded-Packages="true" \
+            gcc make python3 lz4 dpkg shellcheck binutils curl liblzma-dev \
+            debootstrap squashfs-tools grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools dosfstools debian-archive-keyring parted xz-utils e2fsprogs \
+            qemu-system-x86 ovmf linux-image-virtual cpio gzip
+          sudo chown -R "$(id -u):$(id -g)" ~/.cache/apt-archives
+          rm -rf ~/.cache/apt-archives/partial ~/.cache/apt-archives/lock
+
+      - name: Warm base Debian 12 rootfs cache
+        if: steps.cache-rootfs.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.cache/base-rootfs
+          sudo ENABLE_LIBDVDCSS=1 \
+            BASE_ROOTFS_ONLY=1 \
+            BASE_ROOTFS_CACHE_TAR="$HOME/.cache/base-rootfs/bookworm-base.tar.lz4" \
+            bash scripts/build_iso.sh
+          sudo chown -R "$(id -u):$(id -g)" ~/.cache/base-rootfs
+
+      - name: Warm compiled iPXE EFI binary cache
+        if: steps.cache-ipxe.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.cache/ipxe-bin
+          IPXE_EFI="$HOME/.cache/ipxe-bin/ipxe.efi" bash scripts/build_ipxe_usb.sh

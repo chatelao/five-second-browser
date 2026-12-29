@@ -11,7 +11,7 @@ WORK_DIR="$ROOT_DIR/build/iso_work"
 ROOTFS="$WORK_DIR/rootfs"
 ISO_DIR="$WORK_DIR/iso"
 
-if [[ ! -f "$DEB_FILE" ]]; then
+if [[ "${BASE_ROOTFS_ONLY:-0}" != "1" && ! -f "$DEB_FILE" ]]; then
   VERSION="$VERSION" bash "$ROOT_DIR/scripts/build_release.sh"
 fi
 
@@ -105,10 +105,19 @@ EOF
     mkdir -p "$(dirname "$BASE_ROOTFS_CACHE_TAR")"
     tar --numeric-owner -I "lz4 -1" -cf "${BASE_ROOTFS_CACHE_TAR}.tmp" -C "$ROOTFS" .
     mv -f "${BASE_ROOTFS_CACHE_TAR}.tmp" "$BASE_ROOTFS_CACHE_TAR"
+    if [[ "${BASE_ROOTFS_ONLY:-0}" == "1" ]]; then
+      echo "BASE_ROOTFS_ONLY=1: base rootfs cache warmed successfully."
+      exit 0
+    fi
     mount --bind /dev "$ROOTFS/dev"
     mount --bind /proc "$ROOTFS/proc"
     mount --bind /sys "$ROOTFS/sys"
   fi
+fi
+
+if [[ "${BASE_ROOTFS_ONLY:-0}" == "1" ]]; then
+  echo "BASE_ROOTFS_ONLY=1: base rootfs already present."
+  exit 0
 fi
 
 echo "2b. Installing 5s-browser package..."
@@ -204,7 +213,7 @@ INITRD="$(find "$ROOTFS/boot" -maxdepth 1 -name 'initrd.img-*' | sort | tail -n 
 cp "$VMLINUZ" "$ISO_DIR/live/vmlinuz"
 cp "$INITRD" "$ISO_DIR/live/initrd.img"
 
-mksquashfs "$ROOTFS" "$ISO_DIR/live/filesystem.squashfs" -comp lz4 -Xhc -noappend
+mksquashfs "$ROOTFS" "$ISO_DIR/live/filesystem.squashfs" -comp lz4 -noappend
 
 cat > "$ISO_DIR/boot/grub/grub.cfg" <<'EOF'
 set default=0

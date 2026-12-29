@@ -69,6 +69,7 @@ else
 fi
 
 DOMAINS=(
+  "debian.local"
   "mail.google.com"
   "www.youtube.com"
   "i.ytimg.com"
@@ -160,6 +161,7 @@ notify_proxy_online() {
   local net_error="${6:-}"
   if [[ "$online" == "true" ]]; then
     ensure_avahi_daemon
+    resolve_mdns_host "debian.local"
   fi
   local payload
   payload="{\"online\":${online},\"ssid\":\"$(json_escape "$ssid")\",\"ip\":\"$(json_escape "$ip")\",\"gw\":\"$(json_escape "$gw")\",\"internet_ok\":${internet_ok},\"error\":\"$(json_escape "$net_error")\"}"
@@ -167,6 +169,9 @@ notify_proxy_online() {
     if curl -fsS -m 1 -X POST "${PROXY_URL}/__5s__/net-online" \
         -H "Content-Type: application/json" \
         -d "$payload" >/dev/null 2>&1; then
+      if [[ "$MOCK_MODE" != "1" ]]; then
+        sync_usb_logs >/dev/null 2>&1 &
+      fi
       return 0
     fi
     sleep 0.02
@@ -202,12 +207,18 @@ import_external_wifi_config() {
   local efi_mounted_by_us=0
   if [[ "$MOCK_MODE" != "1" && -z "$wifi_file" ]]; then
     local efi_dev=""
-    if [[ -e /dev/disk/by-label/5S-IPXE-EFI ]]; then
-      efi_dev="/dev/disk/by-label/5S-IPXE-EFI"
-    elif [[ -e /dev/disk/by-label/5S-USB-EFI ]]; then
-      efi_dev="/dev/disk/by-label/5S-USB-EFI"
-    elif [[ -e /dev/disk/by-label/5S-EFI ]]; then
-      efi_dev="/dev/disk/by-label/5S-EFI"
+    local lbl
+    for lbl in 5S-IPXE-EFI 5S-USB-EFI 5S-EFI; do
+      if [[ -e "/dev/disk/by-label/$lbl" ]]; then
+        efi_dev="/dev/disk/by-label/$lbl"
+        break
+      fi
+    done
+    if [[ -z "$efi_dev" ]] && command -v blkid >/dev/null 2>&1; then
+      for lbl in 5S-IPXE-EFI 5S-USB-EFI 5S-EFI; do
+        efi_dev="$(blkid -L "$lbl" 2>/dev/null || true)"
+        [[ -n "$efi_dev" ]] && break
+      done
     fi
     if [[ -n "$efi_dev" ]]; then
       mkdir -p /boot/efi
@@ -315,9 +326,134 @@ ensure_avahi_daemon() {
   ensure_system_dbus
   mkdir -p /run/avahi-daemon
   if ! /usr/sbin/avahi-daemon --check 2>/dev/null; then
-    /usr/sbin/avahi-daemon --daemonize --no-rlimits 2>/dev/null || \
-      /usr/sbin/avahi-daemon --daemonize --no-rlimits --no-drop-root 2>/dev/null || true
-    usb_log "network" "started avahi-daemon for .local mDNS resolution"
+    if /usr/sbin/avahi-daemon --daemonize --no-rlimits --no-chroot 2>/dev/null || \
+       /usr/sbin/avahi-daemon --daemonize --no-rlimits --no-chroot --no-drop-root 2>/dev/null; then
+      usb_log "network" "started avahi-daemon for .local mDNS resolution"
+    else
+      usb_log "network" "WARN: avahi-daemon failed to start; will use direct mDNS fallback"
+    fi
+  fi
+}
+
+resolve_mdns_host() {
+  local host="${1:-debian.local}"
+  if [[ "$MOCK_MODE" == "1" ]]; then
+    return 0
+  fi
+  local ip=""
+  if command -v timeout >/dev/null 2>&1; then
+    ip="$(timeout 1.5 getent ahostsv4 "$host" 2>/dev/null | awk 'NR==1{print $1}' || true)"
+  else
+    ip="$(getent ahostsv4 "$host" 2>/dev/null | awk 'NR==1{print $1}' || true)"
+  fi
+
+  if [[ -z "$ip" ]] && command -v python3 >/dev/null 2>&1; then
+    ip="$(python3 - "$host" <<'PYEOF' 2>/dev/null || true
+import socket, struct, sys, time
+
+host = sys.argv[1].rstrip(".")
+labels = b"".join(bytes([len(p)]) + p.encode("ascii") for p in host.split(".")) + b"\x00"
+# Standard mDNS A-record query with unicast-response (QU) bit set (0x8001)
+query = struct.pack("!HHHHHH", 0, 0, 1, 0, 0, 0) + labels + struct.pack("!HH", 1, 0x8001)
+
+def skip_name(buf, off):
+    while off < len(buf):
+        ln = buf[off]
+        if ln == 0:
+            return off + 1
+        if (ln & 0xC0) == 0xC0:
+            return off + 2
+        off += 1 + ln
+    return len(buf)
+
+def read_name(buf, off, depth=0):
+    if depth > 8:
+        return ""
+    parts = []
+    while off < len(buf):
+        ln = buf[off]
+        if ln == 0:
+            break
+        if (ln & 0xC0) == 0xC0 and off + 1 < len(buf):
+            ptr = ((ln & 0x3F) << 8) | buf[off + 1]
+            tail = read_name(buf, ptr, depth + 1)
+            if tail:
+                parts.append(tail)
+            break
+        off += 1
+        parts.append(buf[off:off + ln].decode("ascii", errors="ignore"))
+        off += ln
+    return ".".join(parts).lower()
+
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+if hasattr(socket, "SO_REUSEPORT"):
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+    except OSError:
+        pass
+sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
+sock.settimeout(0.5)
+try:
+    try:
+        sock.bind(("", 5353))
+        mreq = struct.pack("4s4s", socket.inet_aton("224.0.0.251"), socket.inet_aton("0.0.0.0"))
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
+    except OSError:
+        sock.bind(("", 0))
+    deadline = time.monotonic() + 1.5
+    sock.sendto(query, ("224.0.0.251", 5353))
+    while time.monotonic() < deadline:
+        try:
+            data, _ = sock.recvfrom(4096)
+        except socket.timeout:
+            if time.monotonic() + 0.3 < deadline:
+                sock.sendto(query, ("224.0.0.251", 5353))
+            continue
+        if len(data) < 12:
+            continue
+        _, _, qd, an, ns, ar = struct.unpack("!HHHHHH", data[:12])
+        off = 12
+        for _ in range(qd):
+            off = skip_name(data, off) + 4
+        for _ in range(an + ns + ar):
+            if off >= len(data):
+                break
+            rname = read_name(data, off)
+            off = skip_name(data, off)
+            if off + 10 > len(data):
+                break
+            rtype, _rclass, _ttl, rdlen = struct.unpack("!HHIH", data[off:off + 10])
+            off += 10
+            if rtype == 1 and rdlen == 4 and off + 4 <= len(data) and rname == host.lower():
+                print(socket.inet_ntoa(data[off:off + 4]))
+                sys.exit(0)
+            off += rdlen
+finally:
+    sock.close()
+PYEOF
+    )"
+  fi
+
+  if [[ -n "$ip" ]]; then
+    usb_log "network" "mDNS resolved ${host} -> ${ip}"
+    if [[ "$(id -u)" == "0" && -w /etc/hosts ]]; then
+      local tmp_hosts
+      tmp_hosts="$(mktemp)"
+      awk '
+        /^# BEGIN 5S-MDNS$/ { skip=1; next }
+        /^# END 5S-MDNS$/ { skip=0; next }
+        !skip { print }
+      ' /etc/hosts > "$tmp_hosts"
+      {
+        echo "# BEGIN 5S-MDNS"
+        echo "${ip} ${host}"
+        echo "# END 5S-MDNS"
+      } >> "$tmp_hosts"
+      mv "$tmp_hosts" /etc/hosts
+    fi
+  else
+    usb_log "network" "mDNS lookup for ${host} returned no IPv4 address"
   fi
 }
 

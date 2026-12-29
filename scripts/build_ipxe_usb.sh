@@ -75,6 +75,10 @@ EOF
   echo "2. Building HTTPS-enabled bin-x86_64-efi/ipxe.efi..."
   make "${MAKE_ARGS[@]}"
   cp -f "$IPXE_SRC_DIR/src/bin-x86_64-efi/ipxe.efi" "$EFI_OUT"
+  if [[ -n "${IPXE_EFI:-}" ]]; then
+    mkdir -p "$(dirname "$IPXE_EFI")"
+    cp -f "$EFI_OUT" "$IPXE_EFI"
+  fi
 fi
 
 echo "3. Building ${IMG_SIZE_MB}MB UEFI FAT32 USB image (label: 5S-IPXE-EFI)..."
@@ -109,7 +113,7 @@ parted -s "$IMG_RAW" set 1 esp on
 dd if="$FAT_IMG" of="$IMG_RAW" bs=1M seek=1 conv=notrunc status=none
 
 echo "4. Compressing iPXE USB image with xz..."
-xz -T0 -6 -c "$IMG_RAW" > "$IMG_XZ"
+xz -T0 -2 -c "$IMG_RAW" > "$IMG_XZ"
 rm -f "$IMG_RAW" "$FAT_IMG"
 
 ls -lh "$EFI_OUT" "$IMG_XZ"

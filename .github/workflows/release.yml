@@ -43,43 +43,25 @@ jobs:
           echo "rootfs_hash=$ROOTFS_HASH" >> "$GITHUB_OUTPUT"
           echo "month=$MONTH" >> "$GITHUB_OUTPUT"
 
-      - name: Cache APT packages (runner)
-        uses: actions/cache@v4
+      - name: Restore APT packages cache (runner)
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/apt-archives
           key: ${{ runner.os }}-apt-release-${{ hashFiles('.github/workflows/release.yml') }}
           restore-keys: |
             ${{ runner.os }}-apt-release-
 
-      - name: Cache debootstrap packages
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/debootstrap
-          key: ${{ runner.os }}-debootstrap-bookworm-${{ steps.meta.outputs.rootfs_hash }}
-          restore-keys: |
-            ${{ runner.os }}-debootstrap-bookworm-
-
-      - name: Cache chroot APT packages
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/apt-chroot
-          key: ${{ runner.os }}-apt-chroot-bookworm-${{ steps.meta.outputs.rootfs_hash }}
-          restore-keys: |
-            ${{ runner.os }}-apt-chroot-bookworm-
-
-      - name: Cache base Debian 12 rootfs
-        uses: actions/cache@v4
+      - name: Restore base Debian 12 rootfs cache
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/base-rootfs
           key: ${{ runner.os }}-base-rootfs-bookworm-${{ steps.meta.outputs.rootfs_hash }}
 
-      - name: Cache iPXE source
-        uses: actions/cache@v4
+      - name: Restore compiled iPXE EFI cache
+        uses: actions/cache/restore@v4
         with:
-          path: ~/.cache/ipxe-src
-          key: ${{ runner.os }}-ipxe-src-${{ hashFiles('scripts/build_ipxe_usb.sh') }}
-          restore-keys: |
-            ${{ runner.os }}-ipxe-src-
+          path: ~/.cache/ipxe-bin
+          key: ${{ runner.os }}-ipxe-efi-${{ hashFiles('scripts/build_ipxe_usb.sh') }}
 
       - name: Install build, test, and packaging dependencies
         run: |
@@ -110,21 +92,19 @@ jobs:
           make package
           bash tests/test_release_bundle.sh
           REQUIRE_QEMU=1 bash tests/test_qemu_boot.sh
-          mkdir -p ~/.cache/debootstrap ~/.cache/apt-chroot ~/.cache/base-rootfs
+          mkdir -p ~/.cache/base-rootfs ~/.cache/ipxe-bin
           sudo VERSION="$REL_VERSION" BUILD_TAG="$REL_TAG" BUILD_SHA="${GITHUB_SHA:-}" ENABLE_LIBDVDCSS=1 \
-            DEBOOTSTRAP_CACHE_DIR="$HOME/.cache/debootstrap" \
-            CHROOT_APT_CACHE_DIR="$HOME/.cache/apt-chroot" \
             BASE_ROOTFS_CACHE_TAR="$HOME/.cache/base-rootfs/bookworm-base.tar.lz4" \
             bash scripts/build_iso.sh
-          sudo chown -R "$(id -u):$(id -g)" ~/.cache/debootstrap ~/.cache/apt-chroot ~/.cache/base-rootfs
           sudo VERSION="$REL_VERSION" BUILD_TAG="$REL_TAG" BUILD_SHA="${GITHUB_SHA:-}" ENABLE_LIBDVDCSS=1 BASE_ROOTFS="$PWD/build/iso_work/rootfs" bash scripts/build_usb_img.sh
-          IPXE_SRC_DIR="$HOME/.cache/ipxe-src" bash scripts/build_ipxe_usb.sh
+          IPXE_EFI="$HOME/.cache/ipxe-bin/ipxe.efi" bash scripts/build_ipxe_usb.sh
 
       - name: Upload ISO artifact
         uses: actions/upload-artifact@v4
         with:
           name: release-iso
           path: dist/*.iso
+          compression-level: 0
           retention-days: 1
 
       - name: Upload USB image artifact
@@ -132,6 +112,7 @@ jobs:
         with:
           name: release-usb
           path: dist/*.img.xz
+          compression-level: 0
           retention-days: 1
 
       - name: Upload extra release artifacts

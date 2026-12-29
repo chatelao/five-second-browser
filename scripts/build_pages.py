@@ -197,7 +197,7 @@ TEMPLATE = """<!doctype html>
       <a class="brand" href="index.html">5s-browser Docs</a>
       <nav class="links">
         <a href="index.html" class="{nav_home}">Overview &amp; Decisions</a>
-        <a href="howto.html" class="{nav_howto}">Setup &amp; Hardware Guide</a>
+        <a href="howto.html" class="{nav_howto}">Setup Guide</a>
         <a href="https://github.com/chatelao/five-second-browser/releases/latest">Releases</a>
         <a href="https://github.com/chatelao/five-second-browser">GitHub</a>
       </nav>
@@ -288,7 +288,7 @@ def main() -> None:
 
     pages = [
         ("README.md", "index.html", "5s-browser — Five-Second Browser Appliance", "active", ""),
-        ("HOWTO.md", "howto.html", "5s-browser — 2-Step Setup & Hardware Guide", "", "active"),
+        ("HOWTO.md", "howto.html", "5s-browser — 2-Step Setup Guide", "", "active"),
     ]
     for src_name, out_name, title, nav_home, nav_howto in pages:
         md_text = (ROOT / src_name).read_text(encoding="utf-8")

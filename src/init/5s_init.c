@@ -656,6 +656,8 @@ int main(int argc, char **argv) {
     time_t browser_window_start = g_boot_ts.tv_sec;
     int proxy_restarts = 0;
     time_t proxy_window_start = g_boot_ts.tv_sec;
+    pid_t usb_log_pid = -1;
+    long next_usb_log_sync_ms = 20000L;
 
     while (!g_shutdown_requested) {
         if (!deferred_started && getpid() == 1 && !test_mode) {
@@ -688,10 +690,20 @@ int main(int argc, char **argv) {
             }
         }
 
+        if (getpid() == 1 && !test_mode && usb_log_pid < 0 &&
+            elapsed_ms_since(&g_boot_ts) >= next_usb_log_sync_ms &&
+            access(usb_log_bin, X_OK) == 0) {
+            char *sync_argv[] = {usb_log_bin, "--sync", NULL};
+            usb_log_pid = spawn_pinned_prio(1, 3, 15, 1, usb_log_bin, sync_argv);
+            next_usb_log_sync_ms = elapsed_ms_since(&g_boot_ts) + 60000L;
+        }
+
         int status = 0;
         pid_t exited = waitpid(-1, &status, WNOHANG);
         if (exited > 0) {
-            if (exited == browser_pid) {
+            if (exited == usb_log_pid) {
+                usb_log_pid = -1;
+            } else if (exited == browser_pid) {
                 browser_pid = -1;
                 if (!test_mode) {
                     int rc = WIFEXITED(status) ? WEXITSTATUS(status) : -1;

@@ -31,12 +31,18 @@ ensure_usb_log_dir() {
   if [[ "$MOCK_MODE" != "1" && "$udir" == /boot/efi* ]]; then
     if ! mountpoint -q /boot/efi 2>/dev/null; then
       local efi_dev=""
-      if [[ -e /dev/disk/by-label/5S-IPXE-EFI ]]; then
-        efi_dev="/dev/disk/by-label/5S-IPXE-EFI"
-      elif [[ -e /dev/disk/by-label/5S-USB-EFI ]]; then
-        efi_dev="/dev/disk/by-label/5S-USB-EFI"
-      elif [[ -e /dev/disk/by-label/5S-EFI ]]; then
-        efi_dev="/dev/disk/by-label/5S-EFI"
+      local lbl
+      for lbl in 5S-IPXE-EFI 5S-USB-EFI 5S-EFI; do
+        if [[ -e "/dev/disk/by-label/$lbl" ]]; then
+          efi_dev="/dev/disk/by-label/$lbl"
+          break
+        fi
+      done
+      if [[ -z "$efi_dev" ]] && command -v blkid >/dev/null 2>&1; then
+        for lbl in 5S-IPXE-EFI 5S-USB-EFI 5S-EFI; do
+          efi_dev="$(blkid -L "$lbl" 2>/dev/null || true)"
+          [[ -n "$efi_dev" ]] && break
+        done
       fi
       if [[ -n "$efi_dev" ]]; then
         mkdir -p /boot/efi
@@ -46,6 +52,9 @@ ensure_usb_log_dir() {
       fi
     else
       mount -o remount,rw /boot/efi 2>/dev/null || true
+    fi
+    if ! mountpoint -q /boot/efi 2>/dev/null; then
+      return 1
     fi
   fi
 
@@ -65,15 +74,22 @@ release_usb_log_dir() {
   fi
 }
 
-rotate_usb_logs() {
-  ensure_usb_log_dir
-  local udir
-  udir="$(_resolve_usb_log_dir)"
+_rotate_usb_logs_mounted() {
+  local udir="$1"
   if [[ -d "$udir/current" ]]; then
     rm -rf "$udir/prev" 2>/dev/null || true
     mv "$udir/current" "$udir/prev" 2>/dev/null || true
   fi
   mkdir -p "$udir/current" 2>/dev/null || true
+}
+
+rotate_usb_logs() {
+  if ! ensure_usb_log_dir; then
+    return 0
+  fi
+  local udir
+  udir="$(_resolve_usb_log_dir)"
+  _rotate_usb_logs_mounted "$udir"
   release_usb_log_dir
 }
 
@@ -142,12 +158,14 @@ sync_usb_logs() {
 }
 
 _sync_usb_logs_unlocked() {
-  ensure_usb_log_dir
+  if ! ensure_usb_log_dir; then
+    return 0
+  fi
   local udir
   udir="$(_resolve_usb_log_dir)"
 
   if [[ "$MOCK_MODE" != "1" && ! -f /run/5s-usb-logs-rotated && -d /run ]]; then
-    rotate_usb_logs
+    _rotate_usb_logs_mounted "$udir"
     touch /run/5s-usb-logs-rotated 2>/dev/null || true
   fi
 
@@ -176,6 +194,8 @@ _sync_usb_logs_unlocked() {
       ip -4 route 2>&1 || true
       echo "--- /etc/resolv.conf ---"
       cat /etc/resolv.conf 2>&1 || true
+      echo "--- /etc/hosts ---"
+      cat /etc/hosts 2>&1 || true
       echo "--- devices ---"
       ls -la /dev/dri /dev/sr* /dev/input /dev/fb* 2>&1 || true
       echo "--- processes ---"

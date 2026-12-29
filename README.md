@@ -6,7 +6,7 @@
 [![Docs & Pages](https://img.shields.io/badge/docs-GitHub%20Pages-blue)](https://chatelao.github.io/five-second-browser/)
 
 - **Documentation site (GitHub Pages):** https://chatelao.github.io/five-second-browser/
-- **2-Step Setup & Hardware Maintenance Guide:** [HOWTO.md](HOWTO.md)
+- **2-Step Setup Guide:** [HOWTO.md](HOWTO.md)
 - **Download Latest Release (`v0.21.2`):** [GitHub Releases](https://github.com/chatelao/five-second-browser/releases/latest)
 
 ---
@@ -20,7 +20,7 @@ Every tagged release (`v*.*.*`) builds, verifies, and publishes five artifacts v
 | `5s-browser-<VERSION>-usb-sd-amd64.img.xz` | Portable hybrid UEFI + Legacy BIOS USB 3.0 / SD card disk image (`SquashFS` + writable `OverlayFS`). Zero internal disk changes. |
 | `5s-browser-<VERSION>-amd64.iso` | Unattended internal-disk installer ISO (wipes target SATA disk with 128 MiB FAT32 ESP + ext4 root, slims initramfs, reboots automatically). |
 | `5s-browser_<VERSION>_amd64.deb` | Standalone Debian 12 (`bookworm`) `amd64` package for advanced users on existing Debian 12 systems. |
-| `HOWTO.md` | Version-stamped 2-step installation guide, hotkeys, and HP 17-g111nz CR2032 / 2.5" SATA SSD upgrade guide. |
+| `HOWTO.md` | Version-stamped 2-step installation guide and hotkeys. |
 | `SHA256SUMS` | SHA-256 checksums for all release artifacts. |
 
 ---
@@ -234,7 +234,7 @@ Every major design choice favors deterministic cold-boot speed, 4 GB RAM efficie
 │   ├── iso-autoinstall.sh      # Unattended internal-disk installer executed by live ISO
 │   └── trim_rootfs.sh          # Rootfs size, firmware, and kernel module pruning
 ├── tests/                      # Unit, bundle, and QEMU E2E tests (run_all.sh, test_qemu_*.sh)
-├── HOWTO.md                    # 2-step setup & HP 17-g111nz hardware upgrade guide
+├── HOWTO.md                    # 2-step setup guide
 ├── PLAN.md                     # Historical hardware-adaptation implementation plan
 ├── Makefile                    # build, check-isa, test, package targets
 └── VERSION                     # Default version when not overridden by a Git tag
