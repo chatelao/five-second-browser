@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -74,8 +75,10 @@ class ProxyState:
         self.disc_manager = DiscManager(state_dir=self.state_dir)
         self._disc_monitor_started = False
         self._first_app_marked = False
+        self._boot_marks_recorded: set[str] = set()
         self._pending_tab = ""
         self.log_proxy("info", f"cache_proxy started (port={port}, online={online}, state_dir={state_dir})")
+        self._record_boot_mark("proxy_ready_uptime")
 
     def ensure_disc_monitor(self) -> None:
         if self._disc_monitor_started:
@@ -88,21 +91,48 @@ class ProxyState:
             self._disc_monitor_started = True
         self.disc_manager.start_monitor(self.broadcast_disc)
 
+    def _boot_marks_path(self) -> str:
+        return os.environ.get("BOOT_MARKS_PATH", "/run/5s-boot-marks")
+
+    def _record_boot_mark(self, key: str) -> None:
+        if key in self._boot_marks_recorded:
+            return
+        self._boot_marks_recorded.add(key)
+        if os.environ.get("MOCK_MODE", "0") == "1" and "BOOT_MARKS_PATH" not in os.environ:
+            return
+        marks_path = self._boot_marks_path()
+        try:
+            parent = os.path.dirname(marks_path) or "."
+            if not os.path.isfile(marks_path) and "BOOT_MARKS_PATH" not in os.environ:
+                return
+            if not os.access(parent, os.W_OK):
+                return
+            up = None
+            if os.path.isfile("/proc/uptime"):
+                with open("/proc/uptime", "r", encoding="utf-8") as uf:
+                    up = uf.read().strip().split()[0]
+            if not up:
+                return
+            with open(marks_path, "a", encoding="utf-8") as mf:
+                mf.write(f"{key}={up}\n")
+        except OSError:
+            pass
+
     def mark_first_app_served(self) -> None:
         if self._first_app_marked:
             return
         self._first_app_marked = True
         if os.environ.get("MOCK_MODE", "0") == "1":
             return
+        marks_path = self._boot_marks_path()
         try:
-            if os.path.isfile("/run/5s-boot-marks") and os.access("/run", os.W_OK):
+            if os.path.isfile(marks_path) and os.access("/run", os.W_OK):
                 with open("/run/5s-first-app-served", "w", encoding="utf-8") as f:
                     f.write("1\n")
+                self._record_boot_mark("first_app_served_uptime")
                 if os.path.isfile("/proc/uptime"):
                     with open("/proc/uptime", "r", encoding="utf-8") as uf:
                         up = uf.read().strip().split()[0]
-                    with open("/run/5s-boot-marks", "a", encoding="utf-8") as mf:
-                        mf.write(f"first_app_served_uptime={up}\n")
                     try:
                         with open("/dev/kmsg", "w", encoding="utf-8") as kf:
                             kf.write(f"<6>5s-browser: first /app served (uptime={up}s)\n")
@@ -130,6 +160,14 @@ class ProxyState:
         if extra:
             detail += f" {json.dumps(extra)}"
         self._write_log("apps.log", level, detail)
+        if source == "extension":
+            if "background worker started" in msg:
+                self._record_boot_mark("ext_worker_ready_uptime")
+            elif msg.startswith("page loaded:"):
+                if "127.0.0.1:8555/app" in msg:
+                    self._record_boot_mark("app_page_loaded_uptime")
+                elif "127.0.0.1:8555/" not in msg:
+                    self._record_boot_mark("first_web_loaded_uptime")
         if os.environ.get("MOCK_MODE", "0") != "1" and (
             msg.startswith("page loaded:")
             or msg.startswith("navigation failed:")
@@ -143,13 +181,13 @@ class ProxyState:
                 pass
 
     def get_features(self) -> dict[str, bool]:
-        features = {"media": True, "gmail": True, "youtube": True, "disc": True}
+        features = {"media": True, "discover": False, "gmail": True, "youtube": True, "disc": True}
         feat_path = os.path.join(self.state_dir, "features.json")
         if os.path.isfile(feat_path):
             try:
                 with open(feat_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                for key in ("media", "gmail", "youtube", "disc"):
+                for key in ("media", "discover", "gmail", "youtube", "disc"):
                     if isinstance(data.get(key), bool):
                         features[key] = data[key]
             except Exception:
@@ -174,6 +212,8 @@ class ProxyState:
                                 continue
                             if k in ("ENABLE_MEDIA", "ENABLE_JELLYFIN"):
                                 features["media"] = parsed
+                            elif k == "ENABLE_DISCOVER":
+                                features["discover"] = parsed
                             elif k == "ENABLE_GMAIL":
                                 features["gmail"] = parsed
                             elif k == "ENABLE_YOUTUBE":
@@ -1163,11 +1203,11 @@ def format_wifi_status(ssid: str, signal_percent: int | None) -> str:
 
 def render_app_html(state: ProxyState, requested_tab: str = "") -> bytes:
     features = state.get_features()
-    needs_wifi = features["media"] or features["gmail"] or features["youtube"]
+    needs_wifi = features["media"] or features["discover"] or features["gmail"] or features["youtube"]
     if not state.is_wifi_configured() and not (state.online and state.ip) and needs_wifi and not (requested_tab == "disc" and features["disc"]):
         return render_wifi_setup_html(features)
 
-    enabled_tabs = [t for t in ("media", "gmail", "youtube", "disc") if features[t]]
+    enabled_tabs = [t for t in ("media", "discover", "gmail", "youtube", "disc") if features[t]]
     if requested_tab == "jellyfin":
         requested_tab = "media"
     if requested_tab in enabled_tabs:
@@ -1192,12 +1232,16 @@ def render_app_html(state: ProxyState, requested_tab: str = "") -> bytes:
     svg_yt = '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M5.5 3.8v8.4L12.5 8l-7-4.2z"/></svg>'
     svg_disc = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="1.8"/></svg>'
     svg_media = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="9" rx="1.5"/><path d="M6 14h4"/><path d="M8 12v2"/></svg>'
+    svg_discover = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><polygon points="10.8 5.2 9.1 9.1 5.2 10.8 6.9 6.9 10.8 5.2"/></svg>'
     svg_wifi = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.2 6.2a8.5 8.5 0 0 1 11.6 0"/><path d="M4.6 8.9a5.2 5.2 0 0 1 6.8 0"/><circle cx="8" cy="12" r="1" fill="currentColor" stroke="none"/></svg>'
 
     tab_buttons = []
     if features["media"]:
         cls = "tab-btn active" if active_tab == "media" else "tab-btn"
         tab_buttons.append(f'<button id="tab-btn-media" class="{cls}">{svg_media}<span>Jellyfin</span><kbd>F1</kbd></button>')
+    if features["discover"]:
+        cls = "tab-btn active" if active_tab == "discover" else "tab-btn"
+        tab_buttons.append(f'<button id="tab-btn-discover" class="{cls}">{svg_discover}<span>Discover</span><kbd>F6</kbd></button>')
     if features["gmail"]:
         cls = "tab-btn active" if active_tab == "gmail" else "tab-btn"
         tab_buttons.append(f'<button id="tab-btn-gmail" class="{cls}">{svg_gmail}<span>Gmail</span><kbd>F2</kbd></button>')
@@ -1219,6 +1263,19 @@ def render_app_html(state: ProxyState, requested_tab: str = "") -> bytes:
             '        <div class="disc-meta">Local media library at <b>http://debian.local:8096/web/#/home</b></div>\n'
             '        <div class="disc-actions">\n'
             '          <a id="btn-open-media" class="disc-btn" href="http://debian.local:8096/web/#/home" style="text-decoration:none;display:inline-block;">Open Jellyfin</a>\n'
+            '        </div>\n'
+            '      </div>\n'
+            '    </div>'
+        )
+    if features["discover"]:
+        cls = "pane active" if active_tab == "discover" else "pane"
+        panes.append(
+            f'<div id="pane-discover" class="{cls}">\n'
+            '      <div class="disc-card">\n'
+            '        <h2>Discover</h2>\n'
+            '        <div class="disc-meta">Media discovery at <b>http://debian.local:8095/#/discover</b></div>\n'
+            '        <div class="disc-actions">\n'
+            '          <a id="btn-open-discover" class="disc-btn" href="http://debian.local:8095/#/discover" style="text-decoration:none;display:inline-block;">Open Discover</a>\n'
             '        </div>\n'
             '      </div>\n'
             '    </div>'
@@ -1385,6 +1442,270 @@ def _tail_file(path: str, max_lines: int = 35) -> list[str]:
         return []
 
 
+_BOOT_MARK_LABELS: dict[str, tuple[str, str]] = {
+    "initramfs_top_uptime": ("Initramfs entered", "kernel"),
+    "initramfs_overlay_start_uptime": ("OverlayFS mount start", "kernel"),
+    "initramfs_overlay_done_uptime": ("OverlayFS mount done", "kernel"),
+    "5s_init_entry_ms": ("5s-init started (PID 1)", "init"),
+    "proxy_ready_uptime": ("cache_proxy.py ready", "init"),
+    "first_app_served_uptime": ("First /app served to Chromium", "ui"),
+    "ext_worker_ready_uptime": ("Extension worker started", "ui"),
+    "app_page_loaded_uptime": ("/app page loaded in Chromium", "ui"),
+    "first_web_loaded_uptime": ("First web app page loaded", "net"),
+}
+
+
+def _add_milestone(
+    milestones: dict[str, dict],
+    key: str,
+    label: str,
+    t_s: float,
+    phase: str,
+    source: str,
+) -> None:
+    if key in milestones or t_s < 0:
+        return
+    milestones[key] = {
+        "key": key,
+        "label": label,
+        "t_s": round(t_s, 3),
+        "phase": phase,
+        "source": source,
+    }
+
+
+def _parse_boot_marks_lines(lines: list[str], milestones: dict[str, dict]) -> float | None:
+    init_entry_s: float | None = None
+    init_mounts_ms: float | None = None
+    for raw in lines:
+        ln = raw.strip()
+        if not ln or "=" not in ln:
+            continue
+        k, v = ln.split("=", 1)
+        k = k.strip()
+        v = v.strip()
+        try:
+            num = float(v)
+        except ValueError:
+            continue
+
+        if k == "5s_init_entry_ms":
+            init_entry_s = num / 1000.0
+            _add_milestone(milestones, "5s_init_entry", "5s-init started (PID 1)", init_entry_s, "init", "marks")
+        elif k == "5s_init_mounts_ms":
+            init_mounts_ms = num
+        elif k.startswith("cage_launch_") and k.endswith("_uptime"):
+            tier = k[len("cage_launch_") : -len("_uptime")]
+            _add_milestone(
+                milestones,
+                "cage_launch",
+                f"Cage + Chromium launched ({tier})",
+                num,
+                "ui",
+                "marks",
+            )
+        elif k in _BOOT_MARK_LABELS:
+            lbl, phase = _BOOT_MARK_LABELS[k]
+            t_val = num / 1000.0 if k.endswith("_ms") else num
+            base_key = k[:-7] if k.endswith("_uptime") else (k[:-3] if k.endswith("_ms") else k)
+            _add_milestone(milestones, base_key, lbl, t_val, phase, "marks")
+        elif k.endswith("_uptime"):
+            base_key = k[:-7]
+            _add_milestone(milestones, base_key, base_key.replace("_", " "), num, "bg", "marks")
+
+    if init_entry_s is not None and init_mounts_ms is not None:
+        _add_milestone(
+            milestones,
+            "5s_init_mounts_ready",
+            f"5s-init mounts ready ({int(round(init_mounts_ms))}ms)",
+            init_entry_s + (init_mounts_ms / 1000.0),
+            "init",
+            "marks",
+        )
+    return init_entry_s
+
+
+def collect_boot_timing(state: ProxyState) -> dict:
+    milestones: dict[str, dict] = {}
+    sources_used: list[str] = []
+    init_entry_s: float | None = None
+
+    # 1. Primary source: /run/5s-boot-marks (or BOOT_MARKS_PATH override)
+    marks_path = state._boot_marks_path()
+    if os.path.isfile(marks_path):
+        try:
+            with open(marks_path, "r", encoding="utf-8", errors="replace") as f:
+                init_entry_s = _parse_boot_marks_lines(f.read().splitlines(), milestones)
+            sources_used.append(marks_path)
+        except OSError:
+            pass
+    else:
+        pre_path = os.path.join(state.logs_dir, "pre-init-timing.log")
+        if os.path.isfile(pre_path):
+            try:
+                with open(pre_path, "r", encoding="utf-8", errors="replace") as f:
+                    raw_lines = f.read().splitlines()
+                in_marks = False
+                mark_lines: list[str] = []
+                for ln in raw_lines:
+                    if ln.strip() == "--- /run/5s-boot-marks ---":
+                        in_marks = True
+                        continue
+                    if in_marks and ln.startswith("--- "):
+                        break
+                    if in_marks:
+                        mark_lines.append(ln)
+                if mark_lines:
+                    init_entry_s = _parse_boot_marks_lines(mark_lines, milestones)
+                    sources_used.append("pre-init-timing.log")
+            except OSError:
+                pass
+
+    # 2. Enrich from logs/init.log ([+rel_s] [init] ...)
+    init_log_path = os.path.join(state.logs_dir, "init.log")
+    if os.path.isfile(init_log_path):
+        try:
+            with open(init_log_path, "r", encoding="utf-8", errors="replace") as f:
+                init_lines = f.read().splitlines()
+            if init_entry_s is None:
+                for ln in init_lines[:5]:
+                    m_pre = re.search(r"pre_init=([0-9]+(?:\.[0-9]+)?)s", ln)
+                    if m_pre:
+                        init_entry_s = float(m_pre.group(1))
+                        _add_milestone(milestones, "5s_init_entry", "5s-init started (PID 1)", init_entry_s, "init", "init.log")
+                        break
+            if init_entry_s is not None:
+                used_init = False
+                for ln in init_lines:
+                    m = re.match(r"^\[\+([0-9]+(?:\.[0-9]+)?)s\]\s*\[init\]\s*(.+)$", ln)
+                    if not m:
+                        continue
+                    t_abs = init_entry_s + float(m.group(1))
+                    msg = m.group(2)
+                    if "root class=" in msg:
+                        continue
+                    if "spawned cache_proxy.py" in msg:
+                        _add_milestone(milestones, "proxy_spawned", "cache_proxy.py spawned", t_abs, "init", "init.log")
+                        used_init = True
+                    elif "spawned 5s-browser-launch.sh" in msg:
+                        _add_milestone(milestones, "browser_spawned", "5s-browser-launch.sh spawned", t_abs, "ui", "init.log")
+                        used_init = True
+                    elif "zram-setup.sh exited" in msg:
+                        _add_milestone(milestones, "zram_ready", "zram swap ready", t_abs, "bg", "init.log")
+                        used_init = True
+                    elif "hardware watchdog armed" in msg:
+                        _add_milestone(milestones, "watchdog_armed", "Hardware watchdog armed", t_abs, "bg", "init.log")
+                        used_init = True
+                    elif "5s-net-fast.sh exited" in msg:
+                        _add_milestone(milestones, "net_exit", "Network boot script exited", t_abs, "net", "init.log")
+                        used_init = True
+                if used_init:
+                    sources_used.append("init.log")
+        except OSError:
+            pass
+
+    # 3. Enrich from logs/boot-timeline.log ([uptime_s] [iso] [comp] msg)
+    tl_path = os.path.join(state.logs_dir, "boot-timeline.log")
+    if os.path.isfile(tl_path):
+        try:
+            with open(tl_path, "r", encoding="utf-8", errors="replace") as f:
+                tl_lines = f.read().splitlines()
+            used_tl = False
+            for ln in tl_lines:
+                m = re.match(r"^\[([0-9]+(?:\.[0-9]+)?)s\]\s*\[[^\]]+\]\s*\[([^\]]+)\]\s*(.+)$", ln)
+                if not m:
+                    continue
+                t_abs = float(m.group(1))
+                comp = m.group(2).strip().lower()
+                msg = m.group(3).strip()
+                if comp == "apps" and "proxy_ready=" in msg:
+                    _add_milestone(milestones, "browser_prep_start", "Browser launch script started", t_abs, "ui", "timeline")
+                    used_tl = True
+                elif comp == "apps" and "starting Cage + Chromium" in msg:
+                    _add_milestone(milestones, "cage_prep_done", "DRM & seatd ready", t_abs, "ui", "timeline")
+                    used_tl = True
+                elif comp == "apps" and "launching tier '" in msg:
+                    mt = re.search(r"launching tier '([^']+)'", msg)
+                    tier = mt.group(1) if mt else "unknown"
+                    _add_milestone(milestones, "cage_launch", f"Cage + Chromium launched ({tier})", t_abs, "ui", "timeline")
+                    used_tl = True
+                elif comp == "network" and "boot network sequence started" in msg:
+                    _add_milestone(milestones, "net_start", "Network init started", t_abs, "net", "timeline")
+                    used_tl = True
+                elif comp == "network" and "wireless interface detected:" in msg:
+                    _add_milestone(milestones, "wlan_detected", "Wi-Fi interface detected", t_abs, "net", "timeline")
+                    used_tl = True
+                elif comp == "network" and "WIFI_ASSOCIATED=yes" in msg:
+                    _add_milestone(milestones, "wifi_associated", "Wi-Fi associated", t_abs, "net", "timeline")
+                    used_tl = True
+                elif comp == "network" and "CONNECTION_ESTABLISHED=yes" in msg:
+                    _add_milestone(milestones, "net_online", "IP & gateway ready", t_abs, "net", "timeline")
+                    used_tl = True
+                elif comp == "network" and "mDNS resolved " in msg:
+                    _add_milestone(milestones, "mdns_resolved", "mDNS host resolved", t_abs, "net", "timeline")
+                    used_tl = True
+                elif comp == "audio" and "unmuted mixer controls" in msg:
+                    _add_milestone(milestones, "audio_ready", "Audio unmuted & ready", t_abs, "bg", "timeline")
+                    used_tl = True
+                elif comp == "optical" and "modprobe ahci started" in msg:
+                    _add_milestone(milestones, "optical_probe_start", "Optical AHCI probe started", t_abs, "bg", "timeline")
+                    used_tl = True
+                elif comp == "optical" and ("no optical device detected" in msg or "optical device present:" in msg):
+                    _add_milestone(milestones, "optical_done", "Optical probe finished", t_abs, "bg", "timeline")
+                    used_tl = True
+                elif comp == "bluetooth" and "Bluetooth controller ready" in msg:
+                    _add_milestone(milestones, "bluetooth_ready", "Bluetooth controller ready", t_abs, "bg", "timeline")
+                    used_tl = True
+                elif comp == "bluetooth" and "no bluetooth adapter detected" in msg:
+                    _add_milestone(milestones, "bluetooth_done", "Bluetooth probe finished (no adapter)", t_abs, "bg", "timeline")
+                    used_tl = True
+            if used_tl:
+                sources_used.append("boot-timeline.log")
+        except OSError:
+            pass
+
+    ordered = sorted(milestones.values(), key=lambda x: (x["t_s"], x["key"]))
+    prev_t = 0.0
+    prev_crit_t = 0.0
+    prev_crit_label = "Kernel start (t=0)"
+    largest_crit_gap: dict | None = None
+    total_to_app_s: float | None = None
+    total_to_online_s: float | None = None
+
+    for item in ordered:
+        delta = max(0.0, item["t_s"] - prev_t)
+        item["delta_s"] = round(delta, 3)
+        prev_t = item["t_s"]
+
+        if item["phase"] in ("kernel", "init", "ui"):
+            crit_delta = max(0.0, item["t_s"] - prev_crit_t)
+            item["crit_delta_s"] = round(crit_delta, 3)
+            if largest_crit_gap is None or crit_delta > largest_crit_gap["delta_s"]:
+                largest_crit_gap = {
+                    "from_label": prev_crit_label,
+                    "to_label": item["label"],
+                    "delta_s": round(crit_delta, 3),
+                }
+            prev_crit_t = item["t_s"]
+            prev_crit_label = item["label"]
+        else:
+            item["crit_delta_s"] = None
+
+        if item["key"] == "first_app_served":
+            total_to_app_s = item["t_s"]
+        elif item["key"] == "net_online":
+            total_to_online_s = item["t_s"]
+
+    return {
+        "available": len(ordered) > 0,
+        "sources": sources_used,
+        "milestones": ordered,
+        "total_to_app_s": total_to_app_s,
+        "total_to_online_s": total_to_online_s,
+        "largest_critical_gap": largest_crit_gap,
+    }
+
+
 def collect_diagnostics(state: ProxyState) -> dict:
     uptime_s = None
     try:
@@ -1433,6 +1754,7 @@ def collect_diagnostics(state: ProxyState) -> dict:
         "state_dir": state.state_dir,
         "audio_cards": audio_cards,
         "resolv_conf": resolv_conf,
+        "boot_timing": collect_boot_timing(state),
         "network": {
             "online": state.online,
             "wifi_configured": state.is_wifi_configured(),
@@ -1458,6 +1780,442 @@ def collect_diagnostics(state: ProxyState) -> dict:
     }
 
 
+_USB_EXPORT_LOCK = threading.Lock()
+_WRITABLE_USB_FSTYPES = {"vfat", "exfat", "ntfs", "ntfs3", "ext4", "ext3", "ext2", "btrfs"}
+_BOOT_LABELS = {"5s-root", "5s-usb-root", "5s-usb-efi", "5s-ipxe-efi", "5s-efi"}
+
+
+def _is_truthy_lsblk(val) -> bool:
+    if isinstance(val, bool):
+        return val
+    return str(val or "").strip().lower() in ("1", "true", "yes")
+
+
+def _active_root_labels() -> set[str]:
+    labels = set(_BOOT_LABELS)
+    try:
+        with open("/proc/cmdline", "r", encoding="utf-8", errors="replace") as f:
+            cmdline = f.read()
+        for tok in cmdline.split():
+            if tok.startswith("root=LABEL="):
+                lbl = tok.split("=", 2)[2].strip().strip('"').lower()
+                if lbl:
+                    labels.add(lbl)
+    except OSError:
+        pass
+    return labels
+
+
+def _is_system_mountpoint(mp: str) -> bool:
+    if not mp:
+        return False
+    if mp == "/":
+        return True
+    for prefix in ("/mnt/5s-backing", "/boot/efi", "/run/live", "/lib/live", "/cdrom"):
+        if mp == prefix or mp.startswith(prefix + "/"):
+            return True
+    return False
+
+
+def _node_mountpoints(node: dict) -> list[str]:
+    mps: list[str] = []
+    mp = node.get("mountpoint")
+    if isinstance(mp, str) and mp:
+        mps.append(mp)
+    mp_list = node.get("mountpoints")
+    if isinstance(mp_list, list):
+        for item in mp_list:
+            if isinstance(item, str) and item and item not in mps:
+                mps.append(item)
+    return mps
+
+
+def _tree_has_boot_marker(node: dict, boot_labels: set[str]) -> bool:
+    lbl = str(node.get("label") or "").strip().lower()
+    if lbl and lbl in boot_labels:
+        return True
+    for mp in _node_mountpoints(node):
+        if _is_system_mountpoint(mp):
+            return True
+    for child in node.get("children") or []:
+        if isinstance(child, dict) and _tree_has_boot_marker(child, boot_labels):
+            return True
+    return False
+
+
+def _collect_usb_partitions(
+    node: dict,
+    parent_tran: str,
+    parent_rm: bool,
+    parent_hotplug: bool,
+    parent_model: str,
+    out: list[dict],
+) -> None:
+    ntype = str(node.get("type") or "").strip().lower()
+    tran = str(node.get("tran") or parent_tran or "").strip().lower()
+    rm = _is_truthy_lsblk(node.get("rm")) or parent_rm
+    hotplug = _is_truthy_lsblk(node.get("hotplug")) or parent_hotplug
+    model = str(node.get("model") or parent_model or "").strip()
+    children = [c for c in (node.get("children") or []) if isinstance(c, dict)]
+
+    if children:
+        for child in children:
+            _collect_usb_partitions(child, tran, rm, hotplug, model, out)
+        return
+
+    if ntype not in ("part", "disk"):
+        return
+    if not (tran == "usb" or rm or hotplug):
+        return
+    fstype = str(node.get("fstype") or "").strip().lower()
+    if fstype not in _WRITABLE_USB_FSTYPES:
+        return
+
+    name = str(node.get("name") or "").strip()
+    path = str(node.get("path") or (f"/dev/{name}" if name else "")).strip()
+    if not path:
+        return
+    mps = _node_mountpoints(node)
+    out.append(
+        {
+            "name": name or os.path.basename(path),
+            "path": path,
+            "label": str(node.get("label") or "").strip(),
+            "model": model,
+            "size": str(node.get("size") or "").strip(),
+            "fstype": fstype,
+            "mountpoint": mps[0] if mps else None,
+        }
+    )
+
+
+def list_external_usb_devices() -> list[dict]:
+    if os.environ.get("MOCK_MODE", "0") == "1":
+        if os.environ.get("MOCK_USB_EMPTY", "0") == "1":
+            return []
+        return [
+            {
+                "name": "mock-usb1",
+                "path": "/dev/mock-usb1",
+                "label": "MOCK_USB",
+                "model": "Mock USB Flash Drive",
+                "size": "16G",
+                "fstype": "vfat",
+                "mountpoint": None,
+            }
+        ]
+
+    if not shutil.which("lsblk"):
+        return []
+    try:
+        res = subprocess.run(
+            [
+                "lsblk",
+                "-J",
+                "-o",
+                "NAME,PATH,TYPE,TRAN,RM,HOTPLUG,FSTYPE,LABEL,SIZE,MOUNTPOINT,MODEL",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            return []
+        data = json.loads(res.stdout)
+    except Exception:
+        return []
+
+    boot_labels = _active_root_labels()
+    devices: list[dict] = []
+    for top in data.get("blockdevices") or []:
+        if not isinstance(top, dict):
+            continue
+        if str(top.get("type") or "").strip().lower() != "disk":
+            continue
+        if _tree_has_boot_marker(top, boot_labels):
+            continue
+        _collect_usb_partitions(
+            top,
+            str(top.get("tran") or ""),
+            _is_truthy_lsblk(top.get("rm")),
+            _is_truthy_lsblk(top.get("hotplug")),
+            str(top.get("model") or ""),
+            devices,
+        )
+    return devices
+
+
+def _run_text_cmd(cmd: list[str], timeout_s: float = 3.0) -> str:
+    try:
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+        return (res.stdout or "") + (res.stderr or "")
+    except Exception as exc:
+        return f"(error running {cmd[0]}: {exc})\n"
+
+
+def refresh_local_logs(state: ProxyState) -> None:
+    os.makedirs(state.logs_dir, exist_ok=True)
+    if os.environ.get("MOCK_MODE", "0") == "1":
+        return
+
+    # Copy active Cage/Chromium logs from /run into state.logs_dir
+    if os.path.isdir("/run"):
+        for name in os.listdir("/run"):
+            if name.startswith("5s-cage-") and name.endswith(".log"):
+                src = os.path.join("/run", name)
+                dst = os.path.join(state.logs_dir, name[len("5s-") :])
+                if os.path.isfile(src):
+                    try:
+                        shutil.copyfile(src, dst)
+                    except OSError:
+                        pass
+
+    if shutil.which("dmesg"):
+        try:
+            dmesg_out = _run_text_cmd(["dmesg"], timeout_s=4.0)
+            with open(os.path.join(state.logs_dir, "kernel-dmesg.log"), "w", encoding="utf-8") as f:
+                f.write(dmesg_out)
+        except OSError:
+            pass
+
+    if os.path.isfile("/run/5s-boot-marks"):
+        try:
+            with open(os.path.join(state.logs_dir, "pre-init-timing.log"), "w", encoding="utf-8") as f:
+                f.write("=== 5s-browser pre-init timing (captured during USB export) ===\n")
+                for label, path in (
+                    ("captured_at_uptime", "/proc/uptime"),
+                    ("cmdline", "/proc/cmdline"),
+                ):
+                    try:
+                        with open(path, "r", encoding="utf-8", errors="replace") as sf:
+                            f.write(f"{label}: {sf.read().strip()}\n")
+                    except OSError:
+                        f.write(f"{label}: unknown\n")
+                f.write("--- /run/5s-boot-marks ---\n")
+                with open("/run/5s-boot-marks", "r", encoding="utf-8", errors="replace") as mf:
+                    f.write(mf.read())
+        except OSError:
+            pass
+
+    try:
+        snap_ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        parts = [f"=== 5s-browser system snapshot ({snap_ts}) ===\n"]
+        for label, path in (
+            ("uptime", "/proc/uptime"),
+            ("audio", "/proc/asound/cards"),
+            ("/etc/resolv.conf", "/etc/resolv.conf"),
+            ("/etc/hosts", "/etc/hosts"),
+        ):
+            parts.append(f"--- {label} ---\n")
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as sf:
+                    txt = sf.read()
+                parts.append(txt if txt.endswith("\n") else txt + "\n")
+            except OSError as exc:
+                parts.append(f"(unavailable: {exc})\n")
+        if shutil.which("free"):
+            parts.append("--- memory ---\n" + _run_text_cmd(["free", "-m"]))
+        if shutil.which("ip"):
+            parts.append("--- network interfaces ---\n" + _run_text_cmd(["ip", "-4", "-o", "addr"]))
+            parts.append(_run_text_cmd(["ip", "-4", "route"]))
+        if shutil.which("ps"):
+            parts.append("--- processes ---\n" + _run_text_cmd(["ps", "-eo", "pid,ppid,stat,comm,args"]))
+        with open(os.path.join(state.logs_dir, "system-snapshot.log"), "w", encoding="utf-8") as f:
+            f.write("".join(parts))
+    except OSError:
+        pass
+
+
+def _mount_usb_partition(path: str, fstype: str, mount_dir: str) -> tuple[bool, str]:
+    attempts: list[list[str]] = []
+    if fstype == "vfat":
+        attempts.append(["mount", "-t", "vfat", "-o", "rw,utf8,flush", path, mount_dir])
+        attempts.append(["mount", "-o", "rw", path, mount_dir])
+    elif fstype == "ntfs":
+        attempts.append(["mount", "-o", "rw", path, mount_dir])
+        attempts.append(["mount", "-t", "ntfs3", "-o", "rw", path, mount_dir])
+    else:
+        attempts.append(["mount", "-o", "rw", path, mount_dir])
+
+    last_err = "mount failed"
+    for cmd in attempts:
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=8, check=False)
+            if res.returncode == 0:
+                return True, ""
+            last_err = (res.stderr or res.stdout or f"mount exited with {res.returncode}").strip()
+        except Exception as exc:
+            last_err = str(exc)
+    return False, last_err
+
+
+def _copy_logs_to_dir(state: ProxyState, target_dir: str) -> tuple[list[str], int]:
+    os.makedirs(target_dir, exist_ok=True)
+    copied: list[str] = []
+    total_bytes = 0
+    if os.path.isdir(state.logs_dir):
+        for name in sorted(os.listdir(state.logs_dir)):
+            if name.startswith("."):
+                continue
+            src = os.path.join(state.logs_dir, name)
+            if not os.path.isfile(src):
+                continue
+            dst = os.path.join(target_dir, name)
+            shutil.copyfile(src, dst)
+            size = os.path.getsize(dst)
+            copied.append(name)
+            total_bytes += size
+
+    diag_path = os.path.join(target_dir, "diagnostics.json")
+    diag_bytes = json.dumps(collect_diagnostics(state), indent=2).encode("utf-8")
+    with open(diag_path, "wb") as f:
+        f.write(diag_bytes)
+    copied.append("diagnostics.json")
+    total_bytes += len(diag_bytes)
+    return copied, total_bytes
+
+
+def export_logs_to_usb(state: ProxyState, requested_device: str | None = None) -> tuple[bool, int, dict]:
+    if not _USB_EXPORT_LOCK.acquire(blocking=False):
+        return False, 409, {"ok": False, "error": "USB log export already in progress."}
+    try:
+        devices = list_external_usb_devices()
+        if not devices:
+            return (
+                False,
+                400,
+                {
+                    "ok": False,
+                    "error": "No external USB stick detected. Insert a FAT32/exFAT/ext4 USB drive and click Scan USB.",
+                },
+            )
+
+        selected = None
+        req = (requested_device or "").strip()
+        if req:
+            for dev in devices:
+                if dev["path"] == req:
+                    selected = dev
+                    break
+            if selected is None:
+                return (
+                    False,
+                    400,
+                    {"ok": False, "error": f"Selected device '{req}' is not an available external USB drive."},
+                )
+        else:
+            selected = devices[0]
+
+        refresh_local_logs(state)
+        folder_name = f"5s-browser-logs-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}"
+
+        if os.environ.get("MOCK_MODE", "0") == "1":
+            usb_root = os.environ.get("MOCK_USB_DIR") or os.path.join(state.state_dir, "mock_usb")
+            target_dir = os.path.join(usb_root, folder_name)
+            copied, total_bytes = _copy_logs_to_dir(state, target_dir)
+            state.log_proxy("info", f"USB log export (mock): saved {len(copied)} files to {target_dir}")
+            return (
+                True,
+                200,
+                {
+                    "ok": True,
+                    "device": selected["path"],
+                    "label": selected.get("label") or "",
+                    "folder": folder_name,
+                    "target_dir": target_dir,
+                    "file_count": len(copied),
+                    "files": copied,
+                    "bytes": total_bytes,
+                    "unmounted": True,
+                },
+            )
+
+        mounted_by_us = False
+        temp_mount: str | None = None
+        mount_root = selected.get("mountpoint")
+        try:
+            if not mount_root:
+                temp_mount = tempfile.mkdtemp(prefix="5s-usb-export-")
+                ok, err = _mount_usb_partition(selected["path"], selected["fstype"], temp_mount)
+                if not ok:
+                    return (
+                        False,
+                        500,
+                        {"ok": False, "error": f"Failed to mount {selected['path']}: {err}"},
+                    )
+                mounted_by_us = True
+                mount_root = temp_mount
+
+            target_dir = os.path.join(mount_root, folder_name)
+            copied, total_bytes = _copy_logs_to_dir(state, target_dir)
+            try:
+                os.sync()
+            except OSError:
+                pass
+            if shutil.which("sync"):
+                try:
+                    subprocess.run(["sync"], timeout=10, check=False)
+                except Exception:
+                    pass
+        except Exception as exc:
+            state.log_proxy("warn", f"USB log export failed for {selected['path']}: {exc}")
+            return False, 500, {"ok": False, "error": f"Failed to write logs to USB: {exc}"}
+        finally:
+            if mounted_by_us and temp_mount:
+                unmounted = False
+                for _ in range(3):
+                    res = subprocess.run(
+                        ["umount", temp_mount],
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                        check=False,
+                    )
+                    if res.returncode == 0:
+                        unmounted = True
+                        break
+                    time.sleep(0.15)
+                if unmounted:
+                    try:
+                        os.rmdir(temp_mount)
+                    except OSError:
+                        pass
+            elif temp_mount:
+                try:
+                    os.rmdir(temp_mount)
+                except OSError:
+                    pass
+
+        state.log_proxy(
+            "info",
+            f"USB log export: saved {len(copied)} files ({total_bytes}B) to {selected['path']}:/{folder_name}",
+        )
+        return (
+            True,
+            200,
+            {
+                "ok": True,
+                "device": selected["path"],
+                "label": selected.get("label") or "",
+                "folder": folder_name,
+                "target_dir": f"/{folder_name}",
+                "file_count": len(copied),
+                "files": copied,
+                "bytes": total_bytes,
+                "unmounted": mounted_by_us,
+            },
+        )
+    finally:
+        _USB_EXPORT_LOCK.release()
+
+
 def render_diag_html() -> bytes:
     html = """<!DOCTYPE html>
 <html>
@@ -1472,6 +2230,12 @@ def render_diag_html() -> bytes:
   .actions { display: flex; gap: 8px; }
   button { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; border-radius: 5px; padding: 6px 12px; cursor: pointer; font-family: inherit; font-size: 12px; }
   button:hover { background: #334155; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  button.primary { background: #0284c7; border-color: #0ea5e9; color: #f8fafc; font-weight: bold; }
+  button.primary:hover:not(:disabled) { background: #0369a1; }
+  select { width: 100%; background: #070c16; color: #e2e8f0; border: 1px solid #334155; border-radius: 5px; padding: 6px 8px; font-family: inherit; font-size: 12px; margin-bottom: 8px; }
+  .usb-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .usb-msg { margin-top: 8px; font-size: 12px; line-height: 1.4; color: #94a3b8; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; margin-bottom: 12px; }
   .card { background: #111a2e; border: 1px solid #1e293b; border-radius: 8px; padding: 12px; }
   .card h2 { margin: 0 0 8px 0; font-size: 13px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.05em; }
@@ -1481,6 +2245,28 @@ def render_diag_html() -> bytes:
   .ok { color: #4ade80; font-weight: bold; }
   .warn { color: #fbbf24; font-weight: bold; }
   .err { color: #f87171; font-weight: bold; }
+  .card-wide { grid-column: 1 / -1; margin-bottom: 12px; }
+  .boot-summary { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; font-size: 12px; }
+  .boot-pill { background: #070c16; border: 1px solid #1e293b; border-radius: 5px; padding: 4px 8px; }
+  .boot-pill strong { color: #e2e8f0; }
+  .boot-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .boot-table th { text-align: left; color: #64748b; font-weight: normal; font-size: 11px; text-transform: uppercase; border-bottom: 1px solid #1e293b; padding: 4px 6px 6px 0; }
+  .boot-table td { padding: 4px 6px 4px 0; border-bottom: 1px solid rgba(30,41,59,0.55); width: auto; color: #e2e8f0; vertical-align: middle; }
+  .boot-table td:first-child { width: auto; color: #e2e8f0; }
+  .boot-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .boot-bar-cell { width: 28%; min-width: 110px; }
+  .boot-bar-track { background: #070c16; border: 1px solid #1e293b; border-radius: 3px; height: 10px; overflow: hidden; }
+  .boot-bar-fill { height: 100%; border-radius: 2px; background: #38bdf8; }
+  .boot-bar-fast { background: #4ade80; }
+  .boot-bar-med { background: #38bdf8; }
+  .boot-bar-slow { background: #fbbf24; }
+  .boot-bar-crit { background: #f87171; }
+  .phase-tag { display: inline-block; font-size: 10px; padding: 1px 5px; border-radius: 3px; text-transform: uppercase; letter-spacing: 0.04em; background: #1e293b; color: #94a3b8; }
+  .phase-kernel { color: #c084fc; background: rgba(192,132,252,0.12); }
+  .phase-init { color: #38bdf8; background: rgba(56,189,248,0.12); }
+  .phase-ui { color: #4ade80; background: rgba(74,222,128,0.12); }
+  .phase-net { color: #fbbf24; background: rgba(251,191,36,0.12); }
+  .phase-bg { color: #94a3b8; background: rgba(148,163,184,0.12); }
   pre { margin: 6px 0 0 0; background: #070c16; border: 1px solid #1e293b; border-radius: 6px; padding: 8px; max-height: 180px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 11px; line-height: 1.4; }
 </style>
 </head>
@@ -1505,6 +2291,35 @@ def render_diag_html() -> bytes:
       <h2>CD / DVD / Blu-ray Drive</h2>
       <table id="tbl-disc"></table>
     </div>
+    <div class="card">
+      <h2>USB Log Backup</h2>
+      <p style="margin:0 0 8px 0;color:#94a3b8;font-size:12px;">Save all current logs, dmesg, and a diagnostics snapshot to an external USB stick.</p>
+      <select id="usb-device" aria-label="Target USB stick"></select>
+      <div class="usb-actions">
+        <button id="btn-export-logs" class="primary" disabled>Save Logs to USB</button>
+        <button id="btn-scan-usb">Scan USB</button>
+      </div>
+      <div id="usb-export-msg" class="usb-msg">Checking for external USB sticks...</div>
+    </div>
+  </div>
+  <div class="card card-wide">
+    <h2>Boot Milestones &amp; Timing Breakdown</h2>
+    <div id="boot-summary" class="boot-summary"></div>
+    <table class="boot-table" id="tbl-boot">
+      <thead>
+        <tr>
+          <th>Milestone</th>
+          <th>Phase</th>
+          <th class="boot-num">Elapsed</th>
+          <th class="boot-num">Step (&#916;)</th>
+          <th class="boot-num">Crit. &#916;</th>
+          <th class="boot-bar-cell">Timeline</th>
+        </tr>
+      </thead>
+      <tbody id="tbody-boot">
+        <tr><td colspan="6" style="color:#64748b;">(loading...)</td></tr>
+      </tbody>
+    </table>
   </div>
   <div class="grid">
     <div class="card">
@@ -1585,11 +2400,163 @@ def render_diag_html() -> bytes:
           d.logs.mpv_tail || []
         );
         document.getElementById("log-init").textContent = combined.join("\\n") || "(empty)";
+        renderBootTiming(d.boot_timing || {});
       } catch (err) {
         document.getElementById("log-apps").textContent = "Failed to load diagnostics: " + err;
       }
     }
-    document.getElementById("btn-refresh").addEventListener("click", loadDiag);
+    function fmtSec(v) {
+      if (v === null || v === undefined || isNaN(v)) return "-";
+      return Number(v).toFixed(2) + " s";
+    }
+    function barClassFor(delta) {
+      if (delta >= 5.0) return "boot-bar-crit";
+      if (delta >= 2.0) return "boot-bar-slow";
+      if (delta >= 0.5) return "boot-bar-med";
+      return "boot-bar-fast";
+    }
+    function renderBootTiming(bt) {
+      const sumEl = document.getElementById("boot-summary");
+      const tbody = document.getElementById("tbody-boot");
+      const list = (bt && Array.isArray(bt.milestones)) ? bt.milestones : [];
+      if (list.length === 0) {
+        sumEl.innerHTML = "<span class='boot-pill'>No boot timing marks recorded yet.</span>";
+        tbody.innerHTML = "<tr><td colspan='6' style='color:#64748b;'>(no milestones found)</td></tr>";
+        return;
+      }
+      const pills = [];
+      if (bt.total_to_app_s !== null && bt.total_to_app_s !== undefined) {
+        const cls = bt.total_to_app_s <= 5.5 ? "ok" : (bt.total_to_app_s <= 10.0 ? "warn" : "err");
+        pills.push("<span class='boot-pill'>First /app: <strong class='" + cls + "'>" + esc(fmtSec(bt.total_to_app_s)) + "</strong></span>");
+      }
+      if (bt.total_to_online_s !== null && bt.total_to_online_s !== undefined) {
+        pills.push("<span class='boot-pill'>Wi-Fi Online: <strong>" + esc(fmtSec(bt.total_to_online_s)) + "</strong></span>");
+      }
+      if (bt.largest_critical_gap) {
+        const g = bt.largest_critical_gap;
+        const gCls = g.delta_s >= 5.0 ? "err" : (g.delta_s >= 2.0 ? "warn" : "ok");
+        pills.push("<span class='boot-pill'>Largest critical gap: <strong class='" + gCls + "'>+" + esc(fmtSec(g.delta_s)) + "</strong> (" + esc(g.from_label) + " &rarr; " + esc(g.to_label) + ")</span>");
+      }
+      sumEl.innerHTML = pills.join("");
+
+      const maxT = Math.max(1.0, list[list.length - 1].t_s || 1.0);
+      tbody.innerHTML = list.map(function (m) {
+        const phase = m.phase || "bg";
+        const refDelta = m.crit_delta_s !== null && m.crit_delta_s !== undefined ? m.crit_delta_s : m.delta_s;
+        const startPct = Math.max(0, Math.min(100, ((m.t_s - (refDelta || 0)) / maxT) * 100));
+        const widthPct = Math.max(1.2, Math.min(100 - startPct, ((refDelta || 0) / maxT) * 100));
+        const dCls = refDelta >= 5.0 ? "err" : (refDelta >= 2.0 ? "warn" : "");
+        const critText = (m.crit_delta_s !== null && m.crit_delta_s !== undefined) ? ("+" + fmtSec(m.crit_delta_s)) : "-";
+        return "<tr>"
+          + "<td>" + esc(m.label) + "</td>"
+          + "<td><span class='phase-tag phase-" + esc(phase) + "'>" + esc(phase) + "</span></td>"
+          + "<td class='boot-num'>" + esc(fmtSec(m.t_s)) + "</td>"
+          + "<td class='boot-num'>+" + esc(fmtSec(m.delta_s)) + "</td>"
+          + "<td class='boot-num " + dCls + "'>" + esc(critText) + "</td>"
+          + "<td class='boot-bar-cell'><div class='boot-bar-track' title='" + esc(m.source || "") + "'><div class='boot-bar-fill " + barClassFor(refDelta) + "' style='margin-left:" + startPct.toFixed(1) + "%;width:" + widthPct.toFixed(1) + "%;'></div></div></td>"
+          + "</tr>";
+      }).join("");
+    }
+    let lastUsbSignature = "";
+    let usbExportInFlight = false;
+    function formatUsbLabel(dev) {
+      const parts = [];
+      parts.push(dev.label || dev.name || dev.path);
+      if (dev.model) parts.push(dev.model);
+      const meta = [dev.size, dev.fstype].filter(Boolean).join(", ");
+      return parts.join(" — ") + (meta ? " (" + meta + ")" : "") + " [" + dev.path + "]";
+    }
+    async function loadUsbDevices(preserveMsg) {
+      const sel = document.getElementById("usb-device");
+      const btn = document.getElementById("btn-export-logs");
+      const msg = document.getElementById("usb-export-msg");
+      if (usbExportInFlight) return;
+      try {
+        const res = await fetch("/__5s__/logs/usb-devices");
+        const data = await res.json();
+        const devs = data.devices || [];
+        const sig = JSON.stringify(devs.map(d => [d.path, d.label, d.size, d.fstype, d.mountpoint]));
+        if (sig !== lastUsbSignature) {
+          const prev = sel.value;
+          sel.innerHTML = "";
+          if (devs.length === 0) {
+            const opt = document.createElement("option");
+            opt.value = "";
+            opt.textContent = "(no external USB stick detected)";
+            sel.appendChild(opt);
+          } else {
+            devs.forEach(function (d) {
+              const opt = document.createElement("option");
+              opt.value = d.path;
+              opt.textContent = formatUsbLabel(d);
+              sel.appendChild(opt);
+            });
+            if (prev && devs.some(d => d.path === prev)) {
+              sel.value = prev;
+            }
+          }
+          lastUsbSignature = sig;
+        }
+        btn.disabled = devs.length === 0;
+        if (!preserveMsg) {
+          if (devs.length === 0) {
+            msg.className = "usb-msg warn";
+            msg.textContent = "No external USB stick detected. Insert a FAT32/exFAT/ext4 drive and click Scan USB.";
+          } else {
+            msg.className = "usb-msg";
+            msg.textContent = devs.length + " external USB drive(s) ready.";
+          }
+        }
+      } catch (err) {
+        btn.disabled = true;
+        msg.className = "usb-msg err";
+        msg.textContent = "Failed to scan USB devices: " + err;
+      }
+    }
+    async function exportLogsToUsb() {
+      const sel = document.getElementById("usb-device");
+      const btn = document.getElementById("btn-export-logs");
+      const scanBtn = document.getElementById("btn-scan-usb");
+      const msg = document.getElementById("usb-export-msg");
+      if (!sel.value || usbExportInFlight) return;
+      usbExportInFlight = true;
+      btn.disabled = true;
+      scanBtn.disabled = true;
+      msg.className = "usb-msg";
+      msg.textContent = "Saving logs and syncing USB stick...";
+      try {
+        const res = await fetch("/__5s__/logs/export-usb", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ device: sel.value })
+        });
+        const data = await res.json();
+        if (res.ok && data.ok) {
+          const kb = (data.bytes / 1024).toFixed(1);
+          const safeNote = data.unmounted ? " Safe to unplug." : "";
+          msg.className = "usb-msg ok";
+          msg.textContent = "Saved " + data.file_count + " file(s) (" + kb + " KB) to " + data.target_dir + " on " + (data.label || data.device) + "." + safeNote;
+        } else {
+          msg.className = "usb-msg err";
+          msg.textContent = data.error || "USB log export failed.";
+        }
+      } catch (err) {
+        msg.className = "usb-msg err";
+        msg.textContent = "Export error: " + err;
+      } finally {
+        usbExportInFlight = false;
+        scanBtn.disabled = false;
+        loadUsbDevices(true);
+      }
+    }
+    document.getElementById("btn-scan-usb").addEventListener("click", function () {
+      loadUsbDevices(false);
+    });
+    document.getElementById("btn-export-logs").addEventListener("click", exportLogsToUsb);
+    document.getElementById("btn-refresh").addEventListener("click", function () {
+      loadDiag();
+      loadUsbDevices(true);
+    });
     document.getElementById("btn-back").addEventListener("click", function () {
       window.location.href = "/app";
     });
@@ -1600,9 +2567,11 @@ def render_diag_html() -> bytes:
       } else if (e.key === "F5") {
         e.preventDefault();
         loadDiag();
+        loadUsbDevices(true);
       }
     });
     loadDiag();
+    loadUsbDevices(false);
     setInterval(loadDiag, 4000);
   </script>
 </body>
@@ -1642,6 +2611,11 @@ def make_handler(state: ProxyState):
 
             if parsed.path == "/__5s__/diagnostics":
                 payload = json.dumps(collect_diagnostics(state)).encode("utf-8")
+                self._send(200, "application/json", payload)
+                return
+
+            if parsed.path == "/__5s__/logs/usb-devices":
+                payload = json.dumps({"devices": list_external_usb_devices()}).encode("utf-8")
                 self._send(200, "application/json", payload)
                 return
 
@@ -1764,7 +2738,7 @@ def make_handler(state: ProxyState):
                 tab = str(data.get("tab", "") or "").strip().lower()
                 if tab == "jellyfin":
                     tab = "media"
-                if tab in ("gmail", "youtube", "disc", "media", "diag"):
+                if tab in ("gmail", "youtube", "disc", "media", "discover", "diag"):
                     with state.lock:
                         state._pending_tab = tab
                     self._send(200, "application/json", json.dumps({"ok": True, "tab": tab}).encode("utf-8"))
@@ -1792,6 +2766,19 @@ def make_handler(state: ProxyState):
                 extra = data.get("extra") if isinstance(data.get("extra"), dict) else None
                 state.log_app(level, source, message, extra)
                 self._send(200, "application/json", b'{"ok":true}')
+                return
+            if self.path == "/__5s__/logs/export-usb":
+                try:
+                    data = json.loads(raw.decode("utf-8") or "{}")
+                except Exception:
+                    data = {}
+                if not isinstance(data, dict):
+                    data = {}
+                req_dev = data.get("device")
+                _, code, payload_obj = export_logs_to_usb(
+                    state, str(req_dev) if req_dev is not None else None
+                )
+                self._send(code, "application/json", json.dumps(payload_obj).encode("utf-8"))
                 return
             if self.path == "/__5s__/wifi-setup":
                 try:

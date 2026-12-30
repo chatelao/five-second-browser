@@ -250,6 +250,7 @@ import_external_wifi_config() {
   local ext_ssid=""
   local ext_pass=""
   local enable_media="true"
+  local enable_discover="false"
   local enable_gmail="true"
   local enable_youtube="true"
   local enable_disc="true"
@@ -264,6 +265,10 @@ import_external_wifi_config() {
       local parsed
       parsed="$(parse_bool "${BASH_REMATCH[2]}")"
       [[ -n "$parsed" ]] && enable_media="$parsed"
+    elif [[ "$line" =~ ^[[:space:]]*ENABLE_DISCOVER=(.*)$ ]]; then
+      local parsed
+      parsed="$(parse_bool "${BASH_REMATCH[1]}")"
+      [[ -n "$parsed" ]] && enable_discover="$parsed"
     elif [[ "$line" =~ ^[[:space:]]*ENABLE_GMAIL=(.*)$ ]]; then
       local parsed
       parsed="$(parse_bool "${BASH_REMATCH[1]}")"
@@ -284,7 +289,7 @@ import_external_wifi_config() {
   done < "$wifi_file"
 
   cat > "$STATE_DIR/features.json" <<EOF
-{"media": ${enable_media}, "gmail": ${enable_gmail}, "youtube": ${enable_youtube}, "disc": ${enable_disc}}
+{"media": ${enable_media}, "discover": ${enable_discover}, "gmail": ${enable_gmail}, "youtube": ${enable_youtube}, "disc": ${enable_disc}}
 EOF
 
   if [[ "$efi_mounted_by_us" == "1" ]]; then

@@ -4,6 +4,7 @@ const PROXY_BASE = "http://127.0.0.1:8555";
 const GMAIL_URL = "https://mail.google.com/";
 const YOUTUBE_URL = "https://www.youtube.com/";
 const MEDIA_URL = "http://debian.local:8096/web/#/home";
+const DISCOVER_URL = "http://debian.local:8095/#/discover";
 const DISC_URL = `${PROXY_BASE}/app?tab=disc`;
 const DIAG_URL = `${PROXY_BASE}/diag`;
 
@@ -12,11 +13,12 @@ const tabIds = {
   youtube: null,
   disc: null,
   media: null,
+  discover: null,
   diag: null
 };
 
 let onlineNotified = false;
-let enabledFeatures = { media: true, gmail: true, youtube: true, disc: true };
+let enabledFeatures = { media: true, discover: false, gmail: true, youtube: true, disc: true };
 let latestStatus = {
   online: true,
   ssid: "",
@@ -76,6 +78,9 @@ async function switchTo(name) {
   if (name === "media") {
     const target = isOnline ? MEDIA_URL : `${PROXY_BASE}/app`;
     await ensureTab("media", target, true);
+  } else if (name === "discover") {
+    const target = isOnline ? DISCOVER_URL : `${PROXY_BASE}/app?tab=discover`;
+    await ensureTab("discover", target, true);
   } else if (name === "gmail") {
     const target = isOnline ? GMAIL_URL : `${PROXY_BASE}/app?tab=gmail`;
     await ensureTab("gmail", target, true);
@@ -105,6 +110,7 @@ async function pollProxyOnline() {
     if (st.features && typeof st.features === "object") {
       enabledFeatures = {
         media: st.features.media !== false,
+        discover: st.features.discover === true,
         gmail: st.features.gmail !== false,
         youtube: st.features.youtube !== false,
         disc: st.features.disc !== false
@@ -124,6 +130,9 @@ async function pollProxyOnline() {
         if (enabledFeatures.media) {
           startKey = "media";
           startUrl = MEDIA_URL;
+        } else if (enabledFeatures.discover) {
+          startKey = "discover";
+          startUrl = DISCOVER_URL;
         } else if (enabledFeatures.gmail) {
           startKey = "gmail";
           startUrl = GMAIL_URL;
@@ -193,8 +202,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "switch_tab" && msg.tab) {
     appLog("info", `switch_tab(${msg.tab}) requested`);
     if (sender && sender.tab && sender.tab.url) {
-      if (sender.tab.url.startsWith(PROXY_BASE) && !sender.tab.url.includes("tab=disc")) {
+      if (sender.tab.url.startsWith(PROXY_BASE) && sender.tab.url.includes("tab=discover")) {
+        tabIds.discover = sender.tab.id;
+      } else if (sender.tab.url.startsWith(PROXY_BASE) && !sender.tab.url.includes("tab=disc")) {
         tabIds.media = sender.tab.id;
+      } else if (sender.tab.url.includes("debian.local:8095")) {
+        tabIds.discover = sender.tab.id;
       } else if (sender.tab.url.includes("debian.local")) {
         tabIds.media = sender.tab.id;
       } else if (sender.tab.url.includes("mail.google.com") || sender.tab.url.includes("accounts.google.com")) {

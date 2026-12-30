@@ -129,8 +129,6 @@ trim_rootfs() {
       "$kmod/drivers/net/can" \
       "$kmod/drivers/infiniband" \
       "$kmod/drivers/staging" \
-      "$kmod/drivers/bluetooth" \
-      "$kmod/net/bluetooth" \
       "$kmod/drivers/hwmon" \
       "$kmod/drivers/iio" \
       "$kmod/drivers/scsi/megaraid" \

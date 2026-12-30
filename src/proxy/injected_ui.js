@@ -33,13 +33,14 @@
     });
   } catch (_) {}
 
-  // 3. 24px Multi-Tab Appliance Bar + Hotkeys (F1/Alt+1 = Jellyfin, F2/Alt+2 = Gmail, F3/Alt+3 = YouTube, F5/Alt+5 = Disc)
+  // 3. 24px Multi-Tab Appliance Bar + Hotkeys (F1/Alt+1 = Jellyfin, F2/Alt+2 = Gmail, F3/Alt+3 = YouTube, F5/Alt+5 = Disc, F6/Alt+6 = Discover)
   const GMAIL_URL = "https://mail.google.com/";
   const YOUTUBE_URL = "https://www.youtube.com/";
   const MEDIA_URL = "http://debian.local:8096/web/#/home";
+  const DISCOVER_URL = "http://debian.local:8095/#/discover";
   let isOnline = false;
   let hasRedirectedLive = false;
-  let enabledFeatures = { media: true, gmail: true, youtube: true, disc: true };
+  let enabledFeatures = { media: true, discover: false, gmail: true, youtube: true, disc: true };
 
   function getRequestedTab() {
     try {
@@ -65,6 +66,9 @@
     if ((effectiveTab === "media" || effectiveTab === "jellyfin") && enabledFeatures.media) {
       target = MEDIA_URL;
       label = "Jellyfin";
+    } else if (effectiveTab === "discover" && enabledFeatures.discover) {
+      target = DISCOVER_URL;
+      label = "Discover";
     } else if (effectiveTab === "youtube" && enabledFeatures.youtube) {
       target = YOUTUBE_URL;
       label = "YouTube";
@@ -75,6 +79,9 @@
       if (enabledFeatures.media) {
         target = MEDIA_URL;
         label = "Jellyfin";
+      } else if (enabledFeatures.discover) {
+        target = DISCOVER_URL;
+        label = "Discover";
       } else if (enabledFeatures.gmail) {
         target = GMAIL_URL;
         label = "Gmail";
@@ -99,13 +106,13 @@
 
   function switchTab(tabName) {
     if (tabName === "jellyfin") tabName = "media";
-    if (isOnline && (tabName === "gmail" || tabName === "youtube" || tabName === "media")) {
+    if (isOnline && (tabName === "gmail" || tabName === "youtube" || tabName === "media" || tabName === "discover")) {
       hasRedirectedLive = false;
       maybeNavigateLive(tabName);
       return;
     }
     if (!document.getElementById("pane-" + tabName)) return;
-    const tabs = ["media", "gmail", "youtube", "disc"];
+    const tabs = ["media", "discover", "gmail", "youtube", "disc"];
     for (let i = 0; i < tabs.length; i++) {
       const name = tabs[i];
       const btn = document.getElementById("tab-btn-" + name);
@@ -168,7 +175,8 @@
             media: st.features.media !== false,
             gmail: st.features.gmail !== false,
             youtube: st.features.youtube !== false,
-            disc: st.features.disc !== false
+            disc: st.features.disc !== false,
+            discover: st.features.discover === true
           };
         }
         setWifiStatus(st.ssid, st.signal_percent, st.signal_dbm);
@@ -295,10 +303,12 @@
     const ytBtn = document.getElementById("tab-btn-youtube");
     const discBtn = document.getElementById("tab-btn-disc");
     const mediaBtn = document.getElementById("tab-btn-media");
+    const discoverBtn = document.getElementById("tab-btn-discover");
     if (gmailBtn) gmailBtn.addEventListener("click", function () { switchTab("gmail"); });
     if (ytBtn) ytBtn.addEventListener("click", function () { switchTab("youtube"); });
     if (discBtn) discBtn.addEventListener("click", function () { switchTab("disc"); });
     if (mediaBtn) mediaBtn.addEventListener("click", function () { switchTab("media"); });
+    if (discoverBtn) discoverBtn.addEventListener("click", function () { switchTab("discover"); });
 
     const playBtn = document.getElementById("btn-disc-play");
     const stopBtn = document.getElementById("btn-disc-stop");
@@ -320,6 +330,9 @@
       } else if (e.key === "F5" || (e.altKey && e.key === "5")) {
         e.preventDefault();
         switchTab("disc");
+      } else if (e.key === "F6" || (e.altKey && e.key === "6")) {
+        e.preventDefault();
+        switchTab("discover");
       } else if (e.key === "F12" || (e.altKey && (e.key === "d" || e.key === "D"))) {
         e.preventDefault();
         window.location.href = "/diag";

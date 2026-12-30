@@ -36,6 +36,7 @@ REQUIRED_EXECS=(
   "opt/5s-browser/bin/5s-browser-launch.sh"
   "opt/5s-browser/bin/zram-setup.sh"
   "opt/5s-browser/bin/5s-audio-init.sh"
+  "opt/5s-browser/bin/5s-bluetooth-init.sh"
   "opt/5s-browser/bin/5s-usb-log.sh"
 )
 

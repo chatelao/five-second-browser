@@ -715,12 +715,14 @@ int main(int argc, char **argv) {
     char usb_log_bin[PATH_MAX + 64];
     char audio_bin[PATH_MAX + 64];
     char optical_bin[PATH_MAX + 64];
+    char bt_bin[PATH_MAX + 64];
     snprintf(proxy_bin, sizeof(proxy_bin), "%s/cache_proxy.py", bin_dir);
     snprintf(net_bin, sizeof(net_bin), "%s/5s-net-fast.sh", bin_dir);
     snprintf(zram_bin, sizeof(zram_bin), "%s/zram-setup.sh", bin_dir);
     snprintf(usb_log_bin, sizeof(usb_log_bin), "%s/5s-usb-log.sh", bin_dir);
     snprintf(audio_bin, sizeof(audio_bin), "%s/5s-audio-init.sh", bin_dir);
     snprintf(optical_bin, sizeof(optical_bin), "%s/5s-optical-init.sh", bin_dir);
+    snprintf(bt_bin, sizeof(bt_bin), "%s/5s-bluetooth-init.sh", bin_dir);
 
     char state_arg[PATH_MAX];
     snprintf(state_arg, sizeof(state_arg), "%s", state_dir);
@@ -738,6 +740,7 @@ int main(int argc, char **argv) {
     pid_t zram_pid = -1;
     pid_t audio_pid = -1;
     pid_t optical_pid = -1;
+    pid_t bt_pid = -1;
     pid_t udev_early_pid = -1;
     pid_t readahead_pid = -1;
     pid_t udev_pid = -1;
@@ -747,6 +750,7 @@ int main(int argc, char **argv) {
     int pwr_tid_started = 0;
     int net_started = 0;
     int deferred_started = 0;
+    int bt_started = 0;
     int fast_internal_root = 0;
 
     if (getpid() == 1 && !test_mode) {
@@ -872,6 +876,19 @@ int main(int argc, char **argv) {
                 }
             }
         }
+        if (deferred_started && !bt_started && getpid() == 1 && !test_mode) {
+            int other_done = (net_pid < 0 && zram_pid < 0 && audio_pid < 0 && optical_pid < 0 && udev_pid < 0);
+            int timed_out = (elapsed_ms_since(&g_boot_ts) >= 45000L);
+            if (other_done || timed_out) {
+                bt_started = 1;
+                if (access(bt_bin, X_OK) == 0) {
+                    char *bt_argv[] = {bt_bin, NULL};
+                    bt_pid = spawn_pinned_prio(1, 3, 19, 1, bt_bin, bt_argv);
+                    log_boot("5s-init: spawned 5s-bluetooth-init.sh (trigger=%s, pid=%d)",
+                             other_done ? "after-all-devices" : "45s-timeout", (int)bt_pid);
+                }
+            }
+        }
 
         if (getpid() == 1 && !test_mode && usb_log_pid < 0 &&
             elapsed_ms_since(&g_boot_ts) >= next_usb_log_sync_ms &&
@@ -967,6 +984,12 @@ int main(int argc, char **argv) {
                     int rc = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
                     log_boot("5s-init: 5s-optical-init.sh exited (rc=%d)", rc);
                 }
+            } else if (exited == bt_pid) {
+                bt_pid = -1;
+                if (!test_mode) {
+                    int rc = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+                    log_boot("5s-init: 5s-bluetooth-init.sh exited (rc=%d)", rc);
+                }
             } else if (exited == udev_early_pid) {
                 udev_early_pid = -1;
             } else if (exited == readahead_pid) {
@@ -1013,7 +1036,7 @@ int main(int argc, char **argv) {
         (void)run_sync_cmd(ckpt_bin, ckpt_argv);
     }
 
-    pid_t tracked[] = {browser_pid, net_pid, zram_pid, audio_pid, optical_pid, proxy_pid, udev_early_pid, readahead_pid, udev_pid, tty2_pid};
+    pid_t tracked[] = {browser_pid, net_pid, zram_pid, audio_pid, optical_pid, bt_pid, proxy_pid, udev_early_pid, readahead_pid, udev_pid, tty2_pid};
     for (size_t i = 0; i < sizeof(tracked) / sizeof(tracked[0]); i++) {
         if (tracked[i] > 0) {
             (void)kill(-tracked[i], SIGTERM);

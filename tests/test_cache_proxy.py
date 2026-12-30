@@ -64,8 +64,10 @@ def main() -> None:
         up_thread.start()
 
         # 1. Start proxy online: verify first-run Wi-Fi setup screen, offline disc shortcut, submit SSID+password, then seed cache
+        mock_usb_dir = os.path.join(tmp_dir, "mock_usb")
         env = os.environ.copy()
         env["MOCK_MODE"] = "1"
+        env["MOCK_USB_DIR"] = mock_usb_dir
         env["MOCK_DISC_DRIVE"] = "bluray"
         env["MOCK_DISC_MEDIA"] = "dvd"
         env["MOCK_DISC_LABEL"] = "TEST_DVD"
@@ -140,6 +142,43 @@ def main() -> None:
 
             assert os.path.exists(os.path.join(tmp_dir, "wifi_configured"))
             assert os.path.exists(os.path.join(tmp_dir, "iwd", "TestNet.psk"))
+
+            # Verify USB log backup discovery, rejection of non-external devices, and export
+            with urllib.request.urlopen(f"http://127.0.0.1:{proxy_port}/__5s__/logs/usb-devices") as resp:
+                usb_data = json.loads(resp.read().decode("utf-8"))
+                assert resp.getcode() == 200
+                assert any(d.get("path") == "/dev/mock-usb1" for d in usb_data.get("devices", []))
+
+            try:
+                bad_usb_req = urllib.request.Request(
+                    f"http://127.0.0.1:{proxy_port}/__5s__/logs/export-usb",
+                    data=json.dumps({"device": "/dev/sda1"}).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                urllib.request.urlopen(bad_usb_req)
+                raise AssertionError("Expected 400 when exporting to non-external device /dev/sda1")
+            except urllib.error.HTTPError as err:
+                assert err.code == 400
+
+            exp_req = urllib.request.Request(
+                f"http://127.0.0.1:{proxy_port}/__5s__/logs/export-usb",
+                data=json.dumps({"device": "/dev/mock-usb1"}).encode(),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(exp_req) as resp:
+                exp_res = json.loads(resp.read().decode("utf-8"))
+                assert resp.getcode() == 200 and exp_res.get("ok") is True
+                assert exp_res.get("folder", "").startswith("5s-browser-logs-")
+                assert "diagnostics.json" in exp_res.get("files", [])
+                assert "proxy.log" in exp_res.get("files", [])
+                exp_dir = exp_res["target_dir"]
+                assert os.path.isdir(exp_dir)
+                assert os.path.isfile(os.path.join(exp_dir, "proxy.log"))
+                with open(os.path.join(exp_dir, "diagnostics.json"), "r", encoding="utf-8") as df:
+                    diag_snap = json.load(df)
+                assert "network" in diag_snap and "logs" in diag_snap
 
             gmail_url = f"http://127.0.0.1:{upstream_port}/gmail"
             yt_url = f"http://127.0.0.1:{upstream_port}/youtube"
@@ -270,12 +309,85 @@ def main() -> None:
                 st_data = json.loads(st.read().decode("utf-8"))
                 assert st_data.get("wifi_configured") is True
 
-            # 5. Verify hidden /diag page and /__5s__/diagnostics JSON
+            # 5. Verify hidden /diag page and /__5s__/diagnostics JSON (including boot_timing milestones)
+            logs_dir = os.path.join(tmp_dir, "logs")
+            os.makedirs(logs_dir, exist_ok=True)
+            with open(os.path.join(logs_dir, "pre-init-timing.log"), "w", encoding="utf-8") as pf:
+                pf.write(
+                    "=== 5s-browser pre-init & boot gap timing ===\n"
+                    "--- /run/5s-boot-marks ---\n"
+                    "initramfs_top_uptime=0.71\n"
+                    "initramfs_overlay_start_uptime=1.83\n"
+                    "initramfs_overlay_done_uptime=1.97\n"
+                    "5s_init_entry_ms=2077\n"
+                    "5s_init_mounts_ms=194\n"
+                    "cage_launch_wayland-vaapi_uptime=2.65\n"
+                    "first_app_served_uptime=14.76\n"
+                    "--- kernel dmesg gaps >= 0.20s (first 20s) ---\n"
+                )
+            with open(os.path.join(logs_dir, "init.log"), "w", encoding="utf-8") as inf:
+                inf.write(
+                    "[+0.194s] [init] 5s-init: starting (pid=1, pre_init=2.077s, mounts=194ms)\n"
+                    "[+0.195s] [init] 5s-init: spawned cache_proxy.py --offline (pid=267)\n"
+                    "[+0.211s] [init] 5s-init: spawned 5s-browser-launch.sh (pid=271)\n"
+                    "[+5.555s] [init] 5s-init: zram-setup.sh exited (rc=0)\n"
+                    "[+9.935s] [init] 5s-init: hardware watchdog armed (60s timeout)\n"
+                )
+            with open(os.path.join(logs_dir, "boot-timeline.log"), "w", encoding="utf-8") as bf:
+                bf.write(
+                    "[2.45s] [2026-12-30T12:42:19Z] [apps] 5s-browser: proxy_ready=async, preparing Wayland & DRM...\n"
+                    "[2.64s] [2026-12-30T12:42:19Z] [apps] 5s-browser: starting Cage + Chromium\n"
+                    "[3.61s] [2026-12-30T12:42:20Z] [network] boot network sequence started (mock=0)\n"
+                    "[5.02s] [2026-12-30T12:42:22Z] [network] wireless interface detected: wlan0\n"
+                    "[8.13s] [2026-12-30T12:42:25Z] [audio] unmuted mixer controls on card PCH\n"
+                    "[42.13s] [2026-12-30T12:42:59Z] [network] WIFI_ASSOCIATED=yes (ssid='CGB' iface='wlan0')\n"
+                    "[42.14s] [2026-12-30T12:42:59Z] [network] CONNECTION_ESTABLISHED=yes (ssid='CGB')\n"
+                )
+
             with urllib.request.urlopen(f"http://127.0.0.1:{proxy_port}/diag") as diag_resp:
                 diag_html = diag_resp.read().decode("utf-8")
                 assert diag_resp.getcode() == 200
                 assert "5s-browser Diagnostics" in diag_html
                 assert "/__5s__/diagnostics" in diag_html
+                assert 'id="btn-export-logs"' in diag_html
+                assert 'id="btn-scan-usb"' in diag_html
+                assert 'id="usb-device"' in diag_html
+                assert "/__5s__/logs/usb-devices" in diag_html
+                assert "/__5s__/logs/export-usb" in diag_html
+                assert 'id="tbl-boot"' in diag_html
+                assert 'id="boot-summary"' in diag_html
+
+            sys.path.insert(0, os.path.join(root_dir, "src", "proxy"))
+            import cache_proxy as cp_mod
+            boot_labels = cp_mod._active_root_labels()
+            boot_disk = {
+                "name": "sda", "path": "/dev/sda", "type": "disk", "tran": "usb", "rm": True, "hotplug": True,
+                "children": [
+                    {"name": "sda1", "path": "/dev/sda1", "type": "part", "fstype": "vfat", "label": "5S-USB-EFI"},
+                    {"name": "sda2", "path": "/dev/sda2", "type": "part", "fstype": "ext4", "label": "5s-usb-root"},
+                ],
+            }
+            sata_disk = {
+                "name": "sdb", "path": "/dev/sdb", "type": "disk", "tran": "sata", "rm": False, "hotplug": False,
+                "children": [
+                    {"name": "sdb1", "path": "/dev/sdb1", "type": "part", "fstype": "ext4", "label": "DATA"},
+                ],
+            }
+            ext_usb = {
+                "name": "sdc", "path": "/dev/sdc", "type": "disk", "tran": "usb", "rm": True, "hotplug": True,
+                "model": "SanDisk Ultra",
+                "children": [
+                    {"name": "sdc1", "path": "/dev/sdc1", "type": "part", "fstype": "vfat", "label": "BACKUP", "size": "15G"},
+                    {"name": "sdc2", "path": "/dev/sdc2", "type": "part", "fstype": "swap", "label": "SWAP", "size": "1G"},
+                ],
+            }
+            assert cp_mod._tree_has_boot_marker(boot_disk, boot_labels) is True
+            assert cp_mod._tree_has_boot_marker(ext_usb, boot_labels) is False
+            found_usb = []
+            for d in (sata_disk, ext_usb):
+                if not cp_mod._tree_has_boot_marker(d, boot_labels):
+                    cp_mod._collect_usb_partitions(d, d["tran"], d["rm"], d["hotplug"], d.get("model", ""), found_usb)
+            assert [u["path"] for u in found_usb] == ["/dev/sdc1"], found_usb
 
             with urllib.request.urlopen(f"http://127.0.0.1:{proxy_port}/__5s__/diagnostics") as djson_resp:
                 djson = json.loads(djson_resp.read().decode("utf-8"))
@@ -285,6 +397,17 @@ def main() -> None:
                 assert "network" in djson and "disc" in djson and "logs" in djson
                 assert "audio_cards" in djson and "resolv_conf" in djson
                 assert any("ERR_NAME_NOT_RESOLVED" in ln for ln in djson["logs"].get("apps_tail", []))
+                bt = djson.get("boot_timing", {})
+                assert bt.get("available") is True, bt
+                assert bt.get("total_to_app_s") == 14.76, bt
+                assert bt.get("total_to_online_s") == 42.14, bt
+                gap = bt.get("largest_critical_gap") or {}
+                assert gap.get("delta_s") == 12.11, gap
+                ms_keys = [m["key"] for m in bt.get("milestones", [])]
+                assert "initramfs_top" in ms_keys and "first_app_served" in ms_keys and "net_online" in ms_keys
+                assert "zram_ready" in ms_keys and "audio_ready" in ms_keys
+                times = [m["t_s"] for m in bt.get("milestones", [])]
+                assert times == sorted(times), times
 
             # 6. Verify feature toggles in wifi.txt control UI tabs, status API, and disc endpoints
             with open(os.path.join(tmp_dir, "wifi.txt"), "w", encoding="utf-8") as wf:
@@ -292,7 +415,7 @@ def main() -> None:
 
             with urllib.request.urlopen(f"http://127.0.0.1:{proxy_port}/__5s__/status") as st:
                 st_data = json.loads(st.read().decode("utf-8"))
-                assert st_data.get("features") == {"media": False, "gmail": False, "youtube": True, "disc": False}, st_data
+                assert st_data.get("features") == {"media": False, "discover": False, "gmail": False, "youtube": True, "disc": False}, st_data
 
             with urllib.request.urlopen(f"http://127.0.0.1:{proxy_port}/app") as resp:
                 yt_only_html = resp.read().decode("utf-8")
@@ -300,9 +423,22 @@ def main() -> None:
                 assert 'id="pane-youtube" class="pane active"' in yt_only_html
                 assert 'id="tab-btn-media"' not in yt_only_html
                 assert 'id="pane-media"' not in yt_only_html
+                assert 'id="tab-btn-discover"' not in yt_only_html
+                assert 'id="pane-discover"' not in yt_only_html
                 assert 'id="tab-btn-gmail"' not in yt_only_html
                 assert 'id="pane-gmail"' not in yt_only_html
                 assert 'id="tab-btn-disc"' not in yt_only_html
+
+            with open(os.path.join(tmp_dir, "wifi.txt"), "w", encoding="utf-8") as wf:
+                wf.write("ENABLE_MEDIA=true\nENABLE_DISCOVER=true\nENABLE_GMAIL=false\nENABLE_YOUTUBE=false\nENABLE_DISC=false\n")
+            with urllib.request.urlopen(f"http://127.0.0.1:{proxy_port}/__5s__/status") as st:
+                st_data = json.loads(st.read().decode("utf-8"))
+                assert st_data.get("features", {}).get("discover") is True, st_data
+            with urllib.request.urlopen(f"http://127.0.0.1:{proxy_port}/app?tab=discover") as resp:
+                discov_html = resp.read().decode("utf-8")
+                assert 'id="tab-btn-discover"' in discov_html and "<kbd>F6</kbd>" in discov_html
+                assert 'id="pane-discover" class="pane active"' in discov_html
+                assert "http://debian.local:8095/#/discover" in discov_html
 
             try:
                 urllib.request.urlopen(
@@ -320,13 +456,14 @@ def main() -> None:
             # Disc-only mode bypasses Wi-Fi setup even if wifi_configured is removed
             os.remove(os.path.join(tmp_dir, "wifi_configured"))
             with open(os.path.join(tmp_dir, "wifi.txt"), "w", encoding="utf-8") as wf:
-                wf.write("ENABLE_MEDIA=0\nENABLE_GMAIL=0\nENABLE_YOUTUBE=0\nENABLE_DISC=1\n")
+                wf.write("ENABLE_MEDIA=0\nENABLE_DISCOVER=0\nENABLE_GMAIL=0\nENABLE_YOUTUBE=0\nENABLE_DISC=1\n")
             with urllib.request.urlopen(f"http://127.0.0.1:{proxy_port}/app") as resp:
                 disc_only_html = resp.read().decode("utf-8")
                 assert "Connect to Wi-Fi" not in disc_only_html
                 assert 'id="tab-btn-disc"' in disc_only_html
                 assert 'id="pane-disc" class="pane active"' in disc_only_html
                 assert 'id="tab-btn-media"' not in disc_only_html
+                assert 'id="tab-btn-discover"' not in disc_only_html
 
             # 3. Family profiles (up to 5 members, PIN check, switch, reset, delete) & hardware controls
             def post_json(path, payload):

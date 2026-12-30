@@ -100,6 +100,7 @@ cat > "$WIFI_TMPL" <<'EOF'
 #
 # Optional feature toggles (true/false, 1/0, yes/no, on/off; default: true):
 #ENABLE_MEDIA=true
+#ENABLE_DISCOVER=false
 #ENABLE_GMAIL=true
 #ENABLE_YOUTUBE=true
 #ENABLE_DISC=true
