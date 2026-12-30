@@ -295,7 +295,7 @@ cat > "$MOUNT_TARGET/boot/efi/loader/entries/5s-browser.conf" <<'EOF'
 title 5s-browser (SSD Direct UEFI)
 linux /vmlinuz
 initrd /initrd.img
-options root=LABEL=5s-root ro quiet loglevel=3 log_buf_len=4M rd.udev.log_level=3 mitigations=off intel_iommu=off initcall_blacklist=crb_acpi_driver_init usb-storage.delay_use=0 i915.fastboot=1 vt.global_cursor_default=0 modprobe.blacklist=btusb,bluetooth,uvcvideo,pcspkr,hp_accel,lis3lv02d,i801_smbus,at24,intel_rapl_common,intel_rapl_msr,hp_wmi init=/opt/5s-browser/bin/5s-init
+options root=LABEL=5s-root ro quiet loglevel=3 log_buf_len=4M rd.udev.log_level=3 mitigations=off intel_iommu=off initcall_blacklist=crb_acpi_driver_init usb-storage.delay_use=0 i915.fastboot=1 vt.global_cursor_default=0 modprobe.blacklist=btusb,bluetooth,uvcvideo,pcspkr,hp_accel,lis3lv02d,i2c_i801,at24,intel_rapl_common,intel_rapl_msr,hp_wmi init=/opt/5s-browser/bin/5s-init
 EOF
 
 umount "$MOUNT_TARGET/sys" "$MOUNT_TARGET/proc" "$MOUNT_TARGET/dev" "$MOUNT_TARGET/boot/efi" "$MOUNT_TARGET"

@@ -1020,6 +1020,7 @@ def render_wifi_setup_html(features: dict[str, bool] | None = None) -> bytes:
   .diag-link a {{ color: #38bdf8; text-decoration: none; }}
   .pw-wrap {{ display: flex; gap: 8px; margin-bottom: 14px; }}
   .pw-wrap input {{ flex: 1; margin-bottom: 0; }}
+  .pw-masked {{ -webkit-text-security: disc; }}
   .btn-toggle-pw {{ width: auto; flex: 0 0 auto; padding: 0 12px; background: #334155; color: #e2e8f0; font-size: 13px; font-weight: normal; border-radius: 6px; border: 1px solid #475569; cursor: pointer; }}
   .btn-toggle-pw:hover {{ background: #475569; }}
   #msg {{ margin-top: 12px; font-size: 13px; color: #fbbf24; min-height: 18px; }}
@@ -1031,16 +1032,16 @@ def render_wifi_setup_html(features: dict[str, bool] | None = None) -> bytes:
     <p>One-time setup for {subtitle_target}. Everything else is automatic.</p>
     <button id="btn-scan-wifi" type="button" class="btn-scan">Scan Wi-Fi Networks</button>
     <div id="scan-list"></div>
-    <form id="wifi-form">
+    <div id="wifi-form" role="form">
       <label for="ssid">Wi-Fi Name (SSID)</label>
-      <input id="ssid" name="ssid" type="text" required autofocus placeholder="Your Wi-Fi network">
+      <input id="ssid" name="wifi_ssid" type="text" autocomplete="off" spellcheck="false" autocapitalize="off" required autofocus placeholder="Your Wi-Fi network">
       <label for="password">Wi-Fi Password</label>
       <div class="pw-wrap">
-        <input id="password" name="password" type="password" placeholder="WPA2 passphrase">
+        <input id="password" name="wifi_passphrase" type="text" class="pw-masked" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="WPA2 passphrase">
         <button id="btn-toggle-pw" type="button" class="btn-toggle-pw" aria-label="Show password" aria-pressed="false">Show</button>
       </div>
-      <button type="submit">Connect &amp; Start</button>
-    </form>
+      <button id="btn-connect-wifi" type="button">Connect &amp; Start</button>
+    </div>
     {disc_btn_html}
     <div id="msg"></div>
     <div class="diag-link"><a href="/diag">System Diagnostics (F12)</a></div>
@@ -1052,8 +1053,8 @@ def render_wifi_setup_html(features: dict[str, bool] | None = None) -> bytes:
       const toggleBtn = document.getElementById("btn-toggle-pw");
       if (pwInput && toggleBtn) {{
         toggleBtn.addEventListener("click", function () {{
-          const showing = pwInput.type === "text";
-          pwInput.type = showing ? "password" : "text";
+          const showing = !pwInput.classList.contains("pw-masked");
+          pwInput.classList.toggle("pw-masked", showing);
           toggleBtn.textContent = showing ? "Show" : "Hide";
           toggleBtn.setAttribute("aria-label", showing ? "Show password" : "Hide password");
           toggleBtn.setAttribute("aria-pressed", showing ? "false" : "true");
@@ -1100,12 +1101,18 @@ def render_wifi_setup_html(features: dict[str, bool] | None = None) -> bytes:
         msg.textContent = "Scan error: " + err;
       }}
     }});
-    document.getElementById("wifi-form").addEventListener("submit", async function (e) {{
-      e.preventDefault();
+    async function submitWifiSetup() {{
       const msg = document.getElementById("msg");
+      const ssidEl = document.getElementById("ssid");
+      const pwEl = document.getElementById("password");
+      const ssid = ssidEl.value.trim();
+      if (!ssid) {{
+        msg.textContent = "Please enter a Wi-Fi name (SSID).";
+        ssidEl.focus();
+        return;
+      }}
       msg.textContent = "Connecting...";
-      const ssid = document.getElementById("ssid").value;
-      const password = document.getElementById("password").value;
+      const password = pwEl.value;
       try {{
         const res = await fetch("/__5s__/wifi-setup", {{
           method: "POST",
@@ -1114,12 +1121,20 @@ def render_wifi_setup_html(features: dict[str, bool] | None = None) -> bytes:
         }});
         const data = await res.json();
         if (data.ok) {{
+          pwEl.value = "";
           window.location.href = data.redirect || "/app";
         }} else {{
           msg.textContent = data.error || "Connection failed";
         }}
       }} catch (err) {{
         msg.textContent = "Setup error: " + err;
+      }}
+    }}
+    document.getElementById("btn-connect-wifi").addEventListener("click", submitWifiSetup);
+    document.getElementById("wifi-form").addEventListener("keydown", function (e) {{
+      if (e.key === "Enter") {{
+        e.preventDefault();
+        submitWifiSetup();
       }}
     }});
     setInterval(async function () {{

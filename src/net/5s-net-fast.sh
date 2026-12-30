@@ -514,6 +514,7 @@ EOF
       trap '[[ -n "$_iwd_pid" ]] && kill "$_iwd_pid" 2>/dev/null || true; rm -f /run/5s-iwd-supervisor.pid; exit 0' TERM INT
       _restarts=0
       while [[ "$_restarts" -le 5 ]]; do
+        _start_ts="$(date +%s 2>/dev/null || echo 0)"
         /usr/libexec/iwd >> "$LOCAL_LOG_DIR/iwd.log" 2>&1 &
         _iwd_pid=$!
         _rc=0
@@ -521,6 +522,10 @@ EOF
         _iwd_pid=""
         if [[ "$_rc" -eq 0 ]]; then
           break
+        fi
+        _end_ts="$(date +%s 2>/dev/null || echo 0)"
+        if [[ "$_start_ts" -gt 0 && $(( _end_ts - _start_ts )) -ge 60 ]]; then
+          _restarts=0
         fi
         _restarts=$(( _restarts + 1 ))
         printf '[5s-net] iwd exited with code %s (restart %d/5)\n' "$_rc" "$_restarts" >> "$LOCAL_LOG_DIR/iwd.log" 2>/dev/null || true

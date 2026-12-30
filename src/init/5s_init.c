@@ -510,40 +510,71 @@ static int has_power_key(int fd) {
     return (keybits[BIT_WORD(KEY_POWER)] & BIT_MASK(KEY_POWER)) != 0;
 }
 
+static void scan_power_buttons(struct pollfd *fds, dev_t *rdevs, nfds_t *nfds, nfds_t max_fds) {
+    if (*nfds >= max_fds) return;
+    DIR *dir = opendir("/dev/input");
+    if (!dir) return;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL && *nfds < max_fds) {
+        if (strncmp(ent->d_name, "event", 5) != 0) continue;
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), "/dev/input/%s", ent->d_name);
+        struct stat st;
+        if (stat(path, &st) != 0) continue;
+        int already_open = 0;
+        for (nfds_t i = 0; i < *nfds; i++) {
+            if (rdevs[i] == st.st_rdev) {
+                already_open = 1;
+                break;
+            }
+        }
+        if (already_open) continue;
+        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd >= 0) {
+            if (has_power_key(fd)) {
+                fds[*nfds].fd = fd;
+                fds[*nfds].events = POLLIN;
+                fds[*nfds].revents = 0;
+                rdevs[*nfds] = st.st_rdev;
+                (*nfds)++;
+            } else {
+                close(fd);
+            }
+        }
+    }
+    closedir(dir);
+}
+
 static void *power_button_thread(void *arg) {
     (void)arg;
     struct pollfd fds[16];
+    dev_t rdevs[16];
     nfds_t nfds = 0;
-    while (nfds == 0 && !g_shutdown_requested) {
-        DIR *dir = opendir("/dev/input");
-        if (dir) {
-            struct dirent *ent;
-            while ((ent = readdir(dir)) != NULL && nfds < 16) {
-                if (strncmp(ent->d_name, "event", 5) != 0) continue;
-                char path[PATH_MAX];
-                snprintf(path, sizeof(path), "/dev/input/%s", ent->d_name);
-                int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-                if (fd >= 0) {
-                    if (has_power_key(fd)) {
-                        fds[nfds].fd = fd;
-                        fds[nfds].events = POLLIN;
-                        nfds++;
-                    } else {
-                        close(fd);
-                    }
-                }
-            }
-            closedir(dir);
-        }
-        if (nfds == 0 && !g_shutdown_requested) {
-            usleep(500000);
-        }
-    }
-    if (nfds == 0) return NULL;
+    struct timespec last_scan = {0, 0};
+
     while (!g_shutdown_requested) {
+        struct timespec now = {0, 0};
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (last_scan.tv_sec == 0 || (now.tv_sec - last_scan.tv_sec) >= 2) {
+            scan_power_buttons(fds, rdevs, &nfds, 16);
+            last_scan = now;
+        }
+        if (nfds == 0) {
+            usleep(500000);
+            continue;
+        }
         int rc = poll(fds, nfds, 1000);
         if (rc > 0) {
-            for (nfds_t i = 0; i < nfds; i++) {
+            for (nfds_t i = 0; i < nfds; ) {
+                if (fds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                    close(fds[i].fd);
+                    nfds--;
+                    if (i < nfds) {
+                        fds[i] = fds[nfds];
+                        rdevs[i] = rdevs[nfds];
+                    }
+                    continue;
+                }
                 if (fds[i].revents & POLLIN) {
                     struct input_event ev;
                     while (read(fds[i].fd, &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {
@@ -553,6 +584,7 @@ static void *power_button_thread(void *arg) {
                         }
                     }
                 }
+                i++;
             }
         }
     }
