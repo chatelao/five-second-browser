@@ -140,17 +140,19 @@ merge_hosts_cache() {
     else
       printf '127.0.0.1\tlocalhost 5s-browser\n::1\t\tlocalhost\n' > "$tmp_hosts"
     fi
+    local cache_lines=""
+    cache_lines="$(awk '
+      NR==FNR {
+        if ($0 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/) {
+          for (i=2; i<=NF; i++) seen[$i]=1
+        }
+        next
+      }
+      NF>=2 && !seen[$2] { print }
+    ' "$tmp_hosts" "$hosts_cache")"
     {
       echo "# BEGIN 5S-CACHE"
-      awk '
-        NR==FNR {
-          if ($0 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/) {
-            for (i=2; i<=NF; i++) seen[$i]=1
-          }
-          next
-        }
-        NF>=2 && !seen[$2] { print }
-      ' "$tmp_hosts" "$hosts_cache"
+      [[ -n "$cache_lines" ]] && printf '%s\n' "$cache_lines"
       echo "# END 5S-CACHE"
     } >> "$tmp_hosts"
     chmod 0644 "$tmp_hosts"
