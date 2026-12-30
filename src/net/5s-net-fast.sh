@@ -262,6 +262,26 @@ import_external_wifi_config() {
   local enable_gmail="true"
   local enable_youtube="true"
   local enable_disc="true"
+  if [[ -f "$STATE_DIR/features.json" ]] && command -v python3 >/dev/null 2>&1; then
+    local _cur_feats=""
+    _cur_feats="$(python3 - "$STATE_DIR/features.json" <<'PYEOF' 2>/dev/null || true
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    d = json.load(f)
+vals = [
+    "true" if d.get("media", True) is not False else "false",
+    "true" if d.get("discover", False) is True else "false",
+    "true" if d.get("gmail", True) is not False else "false",
+    "true" if d.get("youtube", True) is not False else "false",
+    "true" if d.get("disc", True) is not False else "false",
+]
+print(" ".join(vals))
+PYEOF
+    )"
+    if [[ -n "$_cur_feats" ]]; then
+      read -r enable_media enable_discover enable_gmail enable_youtube enable_disc <<< "$_cur_feats"
+    fi
+  fi
   while IFS= read -r raw_line || [[ -n "$raw_line" ]]; do
     local line="${raw_line%$'\r'}"
     [[ -z "${line//[[:space:]]/}" || "$line" =~ ^[[:space:]]*# ]] && continue

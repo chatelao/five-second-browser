@@ -358,6 +358,10 @@ def main() -> None:
                 assert "/__5s__/logs/export-usb" in diag_html
                 assert 'id="tbl-boot"' in diag_html
                 assert 'id="boot-summary"' in diag_html
+                assert 'id="btn-save-features"' in diag_html
+                assert 'id="btn-reboot-now"' in diag_html
+                for fk in ("media", "discover", "gmail", "youtube", "disc"):
+                    assert f'id="feat-{fk}"' in diag_html
 
             sys.path.insert(0, os.path.join(root_dir, "src", "proxy"))
             import cache_proxy as cp_mod
@@ -466,6 +470,43 @@ def main() -> None:
                 assert 'id="pane-disc" class="pane active"' in disc_only_html
                 assert 'id="tab-btn-media"' not in disc_only_html
                 assert 'id="tab-btn-discover"' not in disc_only_html
+
+            # Verify POST /__5s__/features validation and persistence (features.json + wifi.txt sync)
+            try:
+                all_off_req = urllib.request.Request(
+                    f"http://127.0.0.1:{proxy_port}/__5s__/features",
+                    data=json.dumps({"media": False, "discover": False, "gmail": False, "youtube": False, "disc": False}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                urllib.request.urlopen(all_off_req)
+                raise AssertionError("Expected 400 when disabling all startup tabs")
+            except urllib.error.HTTPError as err:
+                assert err.code == 400
+
+            save_feat_req = urllib.request.Request(
+                f"http://127.0.0.1:{proxy_port}/__5s__/features",
+                data=json.dumps({"media": True, "discover": True, "gmail": False, "youtube": True, "disc": False}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(save_feat_req) as resp:
+                sf_res = json.loads(resp.read().decode("utf-8"))
+                assert resp.getcode() == 200 and sf_res.get("ok") is True
+                assert sf_res.get("features") == {"media": True, "discover": True, "gmail": False, "youtube": True, "disc": False}, sf_res
+
+            with open(os.path.join(tmp_dir, "features.json"), "r", encoding="utf-8") as ff:
+                assert json.load(ff) == {"media": True, "discover": True, "gmail": False, "youtube": True, "disc": False}
+            with open(os.path.join(tmp_dir, "wifi.txt"), "r", encoding="utf-8") as wf:
+                wf_txt = wf.read()
+                assert "ENABLE_MEDIA=true" in wf_txt
+                assert "ENABLE_DISCOVER=true" in wf_txt
+                assert "ENABLE_GMAIL=false" in wf_txt
+                assert "ENABLE_YOUTUBE=true" in wf_txt
+                assert "ENABLE_DISC=false" in wf_txt
+            with urllib.request.urlopen(f"http://127.0.0.1:{proxy_port}/__5s__/diagnostics") as djson_resp:
+                djson2 = json.loads(djson_resp.read().decode("utf-8"))
+                assert djson2.get("features") == {"media": True, "discover": True, "gmail": False, "youtube": True, "disc": False}
 
             # 3. Family profiles (up to 5 members, PIN check, switch, reset, delete) & hardware controls
             def post_json(path, payload):

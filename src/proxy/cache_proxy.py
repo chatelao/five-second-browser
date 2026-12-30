@@ -225,6 +225,75 @@ class ProxyState:
                 break
         return features
 
+    def save_features(self, updates: dict) -> tuple[bool, str, dict[str, bool]]:
+        keys = ("media", "discover", "gmail", "youtube", "disc")
+        cur = self.get_features()
+        new_features = dict(cur)
+        for key in keys:
+            if key in updates and isinstance(updates[key], bool):
+                new_features[key] = updates[key]
+        if not any(new_features.values()):
+            return False, "At least one tab must remain enabled.", cur
+
+        feat_path = os.path.join(self.state_dir, "features.json")
+        tmp_path = feat_path + ".tmp"
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(new_features, f)
+                f.write("\n")
+            os.replace(tmp_path, feat_path)
+        except OSError as exc:
+            return False, f"Failed to write features.json: {exc}", cur
+
+        # Keep state_dir/wifi.txt in sync so get_features() and 5s-net-fast.sh agree on next boot
+        wifi_txt = os.path.join(self.state_dir, "wifi.txt")
+        if os.path.isfile(wifi_txt) and os.access(wifi_txt, os.W_OK):
+            key_map = {
+                "ENABLE_MEDIA": "media",
+                "ENABLE_JELLYFIN": "media",
+                "ENABLE_DISCOVER": "discover",
+                "ENABLE_GMAIL": "gmail",
+                "ENABLE_YOUTUBE": "youtube",
+                "ENABLE_DISC": "disc",
+            }
+            canonical = {
+                "media": "ENABLE_MEDIA",
+                "discover": "ENABLE_DISCOVER",
+                "gmail": "ENABLE_GMAIL",
+                "youtube": "ENABLE_YOUTUBE",
+                "disc": "ENABLE_DISC",
+            }
+            seen_feats: set[str] = set()
+            out_lines: list[str] = []
+            try:
+                with open(wifi_txt, "r", encoding="utf-8", errors="replace") as f:
+                    raw_lines = f.read().splitlines()
+                for raw_line in raw_lines:
+                    stripped = raw_line.strip()
+                    if stripped and not stripped.startswith("#") and "=" in stripped:
+                        k, _ = stripped.split("=", 1)
+                        k_up = k.strip().upper()
+                        if k_up in key_map:
+                            feat = key_map[k_up]
+                            seen_feats.add(feat)
+                            val_str = "true" if new_features[feat] else "false"
+                            out_lines.append(f"{k.strip()}={val_str}")
+                            continue
+                    out_lines.append(raw_line)
+                for feat in keys:
+                    if feat not in seen_feats:
+                        val_str = "true" if new_features[feat] else "false"
+                        out_lines.append(f"{canonical[feat]}={val_str}")
+                tmp_wifi = wifi_txt + ".tmp"
+                with open(tmp_wifi, "w", encoding="utf-8") as f:
+                    f.write("\n".join(out_lines) + "\n")
+                os.replace(tmp_wifi, wifi_txt)
+            except OSError:
+                pass
+
+        self.log_proxy("info", f"saved next-boot tab settings: {json.dumps(new_features)}")
+        return True, "", new_features
+
     # --- Family Profiles (up to 5 members) ---
     MAX_PROFILES = 5
     PROFILE_COLORS = ["#3b82f6", "#10b981", "#f59e0b", "#ec4899", "#8b5cf6"]
@@ -1764,6 +1833,7 @@ def collect_diagnostics(state: ProxyState) -> dict:
         "state_dir": state.state_dir,
         "audio_cards": audio_cards,
         "resolv_conf": resolv_conf,
+        "features": state.get_features(),
         "boot_timing": collect_boot_timing(state),
         "network": {
             "online": state.online,
@@ -2246,6 +2316,11 @@ def render_diag_html() -> bytes:
   select { width: 100%; background: #070c16; color: #e2e8f0; border: 1px solid #334155; border-radius: 5px; padding: 6px 8px; font-family: inherit; font-size: 12px; margin-bottom: 8px; }
   .usb-actions { display: flex; gap: 8px; flex-wrap: wrap; }
   .usb-msg { margin-top: 8px; font-size: 12px; line-height: 1.4; color: #94a3b8; }
+  .tab-toggles { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 6px; margin-bottom: 10px; }
+  .tab-toggle { display: flex; align-items: center; gap: 7px; background: #070c16; border: 1px solid #1e293b; border-radius: 6px; padding: 6px 8px; font-size: 12px; cursor: pointer; user-select: none; }
+  .tab-toggle:hover { border-color: #334155; }
+  .tab-toggle input[type="checkbox"] { accent-color: #0ea5e9; margin: 0; }
+  .tab-toggle kbd { margin-left: auto; font-size: 10px; color: #94a3b8; background: #1e293b; border-radius: 3px; padding: 1px 4px; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; margin-bottom: 12px; }
   .card { background: #111a2e; border: 1px solid #1e293b; border-radius: 8px; padding: 12px; }
   .card h2 { margin: 0 0 8px 0; font-size: 13px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.05em; }
@@ -2310,6 +2385,22 @@ def render_diag_html() -> bytes:
         <button id="btn-scan-usb">Scan USB</button>
       </div>
       <div id="usb-export-msg" class="usb-msg">Checking for external USB sticks...</div>
+    </div>
+    <div class="card">
+      <h2>Startup Tabs (Next Boot)</h2>
+      <p style="margin:0 0 8px 0;color:#94a3b8;font-size:12px;">Choose which tabs load on the next boot. Changes are saved to <code>features.json</code> (and <code>wifi.txt</code> if present).</p>
+      <div class="tab-toggles">
+        <label class="tab-toggle"><input id="feat-media" type="checkbox"><span>Jellyfin</span><kbd>F1</kbd></label>
+        <label class="tab-toggle"><input id="feat-discover" type="checkbox"><span>Discover</span><kbd>F6</kbd></label>
+        <label class="tab-toggle"><input id="feat-gmail" type="checkbox"><span>Gmail</span><kbd>F2</kbd></label>
+        <label class="tab-toggle"><input id="feat-youtube" type="checkbox"><span>YouTube</span><kbd>F3</kbd></label>
+        <label class="tab-toggle"><input id="feat-disc" type="checkbox"><span>Disc</span><kbd>F5</kbd></label>
+      </div>
+      <div class="usb-actions">
+        <button id="btn-save-features" class="primary">Save for Next Boot</button>
+        <button id="btn-reboot-now">Reboot</button>
+      </div>
+      <div id="features-msg" class="usb-msg">Loading current tab settings...</div>
     </div>
   </div>
   <div class="card card-wide">
@@ -2411,6 +2502,7 @@ def render_diag_html() -> bytes:
         );
         document.getElementById("log-init").textContent = combined.join("\\n") || "(empty)";
         renderBootTiming(d.boot_timing || {});
+        syncFeatureCheckboxes(d.features || null);
       } catch (err) {
         document.getElementById("log-apps").textContent = "Failed to load diagnostics: " + err;
       }
@@ -2563,6 +2655,102 @@ def render_diag_html() -> bytes:
       loadUsbDevices(false);
     });
     document.getElementById("btn-export-logs").addEventListener("click", exportLogsToUsb);
+
+    const FEAT_KEYS = ["media", "discover", "gmail", "youtube", "disc"];
+    let featuresDirty = false;
+    let featuresLoaded = false;
+    function syncFeatureCheckboxes(feats) {
+      if (!feats || featuresDirty) return;
+      FEAT_KEYS.forEach(function (k) {
+        const el = document.getElementById("feat-" + k);
+        if (el) el.checked = feats[k] === true;
+      });
+      if (!featuresLoaded) {
+        featuresLoaded = true;
+        const msg = document.getElementById("features-msg");
+        if (msg) {
+          msg.className = "usb-msg";
+          msg.textContent = "Changes apply on the next boot.";
+        }
+      }
+    }
+    FEAT_KEYS.forEach(function (k) {
+      const el = document.getElementById("feat-" + k);
+      if (el) {
+        el.addEventListener("change", function () {
+          featuresDirty = true;
+          const msg = document.getElementById("features-msg");
+          if (msg) {
+            msg.className = "usb-msg warn";
+            msg.textContent = "Unsaved changes. Click 'Save for Next Boot'.";
+          }
+        });
+      }
+    });
+    async function saveFeaturesForNextBoot() {
+      const btn = document.getElementById("btn-save-features");
+      const msg = document.getElementById("features-msg");
+      const payload = {};
+      let anyChecked = false;
+      FEAT_KEYS.forEach(function (k) {
+        const el = document.getElementById("feat-" + k);
+        const val = !!(el && el.checked);
+        payload[k] = val;
+        if (val) anyChecked = true;
+      });
+      if (!anyChecked) {
+        msg.className = "usb-msg err";
+        msg.textContent = "At least one tab must remain enabled.";
+        return;
+      }
+      btn.disabled = true;
+      msg.className = "usb-msg";
+      msg.textContent = "Saving tab settings...";
+      try {
+        const res = await fetch("/__5s__/features", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (res.ok && data.ok) {
+          featuresDirty = false;
+          syncFeatureCheckboxes(data.features || payload);
+          msg.className = "usb-msg ok";
+          msg.textContent = "Saved! Changes will take effect on the next boot.";
+        } else {
+          msg.className = "usb-msg err";
+          msg.textContent = data.error || "Failed to save tab settings.";
+        }
+      } catch (err) {
+        msg.className = "usb-msg err";
+        msg.textContent = "Save error: " + err;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+    async function rebootFromDiag() {
+      if (!window.confirm("Reboot now to apply startup tab changes?")) return;
+      const msg = document.getElementById("features-msg");
+      msg.className = "usb-msg";
+      msg.textContent = "Rebooting...";
+      try {
+        const res = await fetch("/__5s__/hw/power", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "reboot" })
+        });
+        if (!res.ok) {
+          msg.className = "usb-msg err";
+          msg.textContent = "Reboot request failed.";
+        }
+      } catch (err) {
+        msg.className = "usb-msg err";
+        msg.textContent = "Reboot error: " + err;
+      }
+    }
+    document.getElementById("btn-save-features").addEventListener("click", saveFeaturesForNextBoot);
+    document.getElementById("btn-reboot-now").addEventListener("click", rebootFromDiag);
     document.getElementById("btn-refresh").addEventListener("click", function () {
       loadDiag();
       loadUsbDevices(true);
@@ -2754,6 +2942,20 @@ def make_handler(state: ProxyState):
                     self._send(200, "application/json", json.dumps({"ok": True, "tab": tab}).encode("utf-8"))
                 else:
                     self._send(400, "application/json", b'{"ok":false,"error":"invalid tab"}')
+                return
+            if self.path == "/__5s__/features":
+                try:
+                    data = json.loads(raw.decode("utf-8") or "{}")
+                except Exception:
+                    data = {}
+                if not isinstance(data, dict):
+                    data = {}
+                ok, msg, feats = state.save_features(data)
+                self._send(
+                    200 if ok else 400,
+                    "application/json",
+                    json.dumps({"ok": ok, "error": None if ok else msg, "features": feats}).encode("utf-8"),
+                )
                 return
             if self.path == "/__5s__/net-online":
                 try:
