@@ -108,8 +108,53 @@ if [[ "${AUTO_CONFIRM:-0}" != "1" ]] && ! grep -qw '5s_autoinstall_yes=1' /proc/
   echo "============================================================"
   printf "Type 'yes' to erase %s and install 5s-browser: " "$TARGET_DISK"
   CONFIRM=""
-  if ! IFS= read -r CONFIRM; then
-    CONFIRM=""
+  if grep -q 'console=ttyS0' /proc/cmdline 2>/dev/null && [[ -r /dev/ttyS0 ]]; then
+    CONFIRM="$(python3 - <<'PYEOF'
+import os, select, sys
+
+fds = []
+for path in ("/dev/tty1", "/dev/ttyS0"):
+    try:
+        fds.append(os.open(path, os.O_RDONLY | os.O_NONBLOCK))
+    except OSError:
+        pass
+
+if not fds:
+    try:
+        line = sys.stdin.readline()
+    except Exception:
+        line = ""
+    print(line.strip())
+    sys.exit(0)
+
+bufs = {fd: bytearray() for fd in fds}
+try:
+    while True:
+        rlist, _, _ = select.select(fds, [], [])
+        for fd in rlist:
+            try:
+                chunk = os.read(fd, 256)
+            except OSError:
+                continue
+            if not chunk:
+                continue
+            for b in chunk:
+                if b in (10, 13):  # \n or \r
+                    print(bufs[fd].decode("utf-8", errors="ignore").strip())
+                    sys.exit(0)
+                bufs[fd].append(b)
+finally:
+    for fd in fds:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+PYEOF
+    )"
+  else
+    if ! IFS= read -r CONFIRM; then
+      CONFIRM=""
+    fi
   fi
   echo ""
   echo "Confirmation input received: '${CONFIRM}'"

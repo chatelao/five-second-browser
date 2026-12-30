@@ -93,7 +93,6 @@ else
   echo "[iso-e2e] /dev/kvm unavailable; falling back to QEMU TCG software emulation"
 fi
 
-INSTALL_QEMU_MON="$WORK_DIR/qemu-install-monitor.sock"
 INSTALL_QEMU_ARGS=(
   -machine "$QEMU_MACHINE"
   -cpu "qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt,-avx,-avx2"
@@ -102,8 +101,7 @@ INSTALL_QEMU_ARGS=(
   -vga virtio
   -display none
   -net none
-  -serial "file:${INSTALL_SERIAL}"
-  -monitor "unix:${INSTALL_QEMU_MON},server,nowait"
+  -serial stdio
   -no-reboot
   -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}"
   -drive "id=ssd,if=none,format=raw,cache=unsafe,file=${TARGET_IMG}"
@@ -120,40 +118,71 @@ fi
 echo "[iso-e2e] Phase 1: Booting $ISO_PATH for unattended install (timeout ${INSTALL_TIMEOUT_SEC}s)..."
 : > "$INSTALL_SERIAL"
 INSTALL_START=$SECONDS
-qemu-system-x86_64 "${INSTALL_QEMU_ARGS[@]}" >/dev/null 2>&1 &
-QEMU_PID=$!
+INSTALL_RC=0
+python3 - "$INSTALL_SERIAL" "$INSTALL_TIMEOUT_SEC" "${INSTALL_QEMU_ARGS[@]}" <<'PYEOF' || INSTALL_RC=$?
+import os, re, select, subprocess, sys, time
+
+log_path = sys.argv[1]
+timeout_sec = int(sys.argv[2])
+qemu_args = sys.argv[3:]
+fatal_re = re.compile(r"ERROR: 5s-browser installer failed|Kernel panic|Invalid opcode|Attempted to kill init")
+
+proc = subprocess.Popen(
+    ["qemu-system-x86_64", *qemu_args],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.DEVNULL,
+    bufsize=0,
+)
+assert proc.stdin is not None and proc.stdout is not None
+out_fd = proc.stdout.fileno()
+deadline = time.monotonic() + timeout_sec
+sent_yes = False
+tail = ""
+rc = 0
+
+with open(log_path, "ab", buffering=0) as logf:
+    while True:
+        if time.monotonic() >= deadline:
+            rc = 124
+            proc.terminate()
+            break
+        rlist, _, _ = select.select([out_fd], [], [], 0.5)
+        if rlist:
+            chunk = os.read(out_fd, 4096)
+            if not chunk:
+                break
+            logf.write(chunk)
+            tail = (tail + chunk.decode("utf-8", errors="ignore"))[-4096:]
+            if not sent_yes and "Type 'yes' to erase" in tail:
+                print("[iso-e2e] Installer confirmation prompt detected; sending 'yes' over serial...", flush=True)
+                time.sleep(0.5)
+                proc.stdin.write(b"yes\n")
+                proc.stdin.flush()
+                sent_yes = True
+            if fatal_re.search(tail):
+                rc = 2
+                time.sleep(1.0)
+                proc.terminate()
+                break
+        elif proc.poll() is not None:
+            break
+
+try:
+    proc.wait(timeout=10)
+except subprocess.TimeoutExpired:
+    proc.kill()
+    proc.wait(timeout=5)
+sys.exit(rc)
+PYEOF
 
 INSTALL_TIMED_OUT=0
 INSTALL_FAILED=0
-SENT_CONFIRM_YES=0
-INSTALL_FATAL_RE="ERROR: 5s-browser installer failed|Kernel panic|Invalid opcode|Attempted to kill init"
-INSTALL_DEADLINE=$((SECONDS + INSTALL_TIMEOUT_SEC))
-while kill -0 "$QEMU_PID" 2>/dev/null; do
-  if [[ "$SENT_CONFIRM_YES" == "0" && -S "$INSTALL_QEMU_MON" ]] && grep -q "Type 'yes' to erase" "$INSTALL_SERIAL" 2>/dev/null; then
-    sleep 2
-    echo "[iso-e2e] Installer confirmation prompt detected; typing 'yes'..."
-    for _k in y e s ret; do
-      KEY_RES="$(python3 "$ROOT_DIR/tests/verify_qemu_screen.py" --monitor "$INSTALL_QEMU_MON" --sendkey "$_k" 2>&1 || true)"
-      echo "[iso-e2e]   sendkey ${_k}: [${KEY_RES}]"
-      sleep 0.25
-    done
-    SENT_CONFIRM_YES=1
-  fi
-  if grep -qE "$INSTALL_FATAL_RE" "$INSTALL_SERIAL" 2>/dev/null; then
-    INSTALL_FAILED=1
-    sleep 1
-    kill "$QEMU_PID" 2>/dev/null || true
-    break
-  fi
-  if (( SECONDS >= INSTALL_DEADLINE )); then
-    INSTALL_TIMED_OUT=1
-    kill "$QEMU_PID" 2>/dev/null || true
-    break
-  fi
-  sleep 1
-done
-wait "$QEMU_PID" 2>/dev/null || true
-QEMU_PID=""
+if [[ "$INSTALL_RC" == "124" ]]; then
+  INSTALL_TIMED_OUT=1
+elif [[ "$INSTALL_RC" != "0" ]]; then
+  INSTALL_FAILED=1
+fi
 
 if [[ "$INSTALL_FAILED" == "1" || "$INSTALL_TIMED_OUT" == "1" ]]; then
   if [[ "$INSTALL_FAILED" == "1" ]]; then

@@ -162,8 +162,8 @@ cat > "$ROOTFS/etc/systemd/system/5s-autoinstall.service" <<'EOF'
 [Unit]
 Description=5s-browser Unattended USB Installer
 After=local-fs.target
-Conflicts=getty@tty1.service
-Before=getty@tty1.service
+Conflicts=getty@tty1.service serial-getty@ttyS0.service
+Before=getty@tty1.service serial-getty@ttyS0.service
 ConditionKernelCommandLine=5s_autoinstall=1
 
 [Service]
