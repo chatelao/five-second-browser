@@ -141,10 +141,20 @@ async function pollProxyOnline() {
           startUrl = YOUTUBE_URL;
         }
         if (startKey) {
+          const startBase = startUrl.split("#")[0];
           if (tabIds[startKey] === null && allTabs.length > 0) {
-            const first = allTabs[0];
-            if (first.url && first.url.startsWith(`${PROXY_BASE}/app`) && !first.url.includes("tab=disc")) {
-              tabIds[startKey] = first.id;
+            const existingTarget = allTabs.find((t) => {
+              const u = (t && (t.url || t.pendingUrl || "")) || "";
+              return u && u.startsWith(startBase);
+            });
+            if (existingTarget) {
+              tabIds[startKey] = existingTarget.id;
+            } else {
+              const first = allTabs[0];
+              const firstUrl = (first && (first.url || first.pendingUrl || "")) || "";
+              if (firstUrl.startsWith(`${PROXY_BASE}/app`) && !firstUrl.includes("tab=disc")) {
+                tabIds[startKey] = first.id;
+              }
             }
           }
           if (tabIds[startKey] !== null) {
@@ -152,10 +162,13 @@ async function pollProxyOnline() {
               const sTab = await chrome.tabs.get(tabIds[startKey]);
               const pendingUrl = (sTab && (sTab.pendingUrl || "")) || "";
               const curUrl = (sTab && (sTab.url || "")) || "";
-              if (sTab && curUrl.startsWith(PROXY_BASE) && pendingUrl !== startUrl) {
+              if (sTab && curUrl.startsWith(PROXY_BASE) && pendingUrl !== startUrl && !pendingUrl.startsWith(startBase)) {
                 await chrome.tabs.update(sTab.id, { url: startUrl });
               }
             } catch (_) {}
+          } else if (allTabs.length > 0 && !(allTabs[0].url || "").includes("tab=disc")) {
+            tabIds[startKey] = allTabs[0].id;
+            await chrome.tabs.update(allTabs[0].id, { url: startUrl, active: true }).catch(() => {});
           } else {
             await ensureTab(startKey, startUrl, true);
           }

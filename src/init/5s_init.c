@@ -369,6 +369,8 @@ static pid_t spawn_ssd_readahead_async(void) {
             "/usr/lib/chromium/resources.pak",
             "/usr/lib/chromium/chrome_100_percent.pak",
             "/usr/lib/chromium/chrome_200_percent.pak",
+            "/usr/lib/chromium/locales/en-US.pak",
+            "/usr/lib/chromium/libffmpeg.so",
             NULL
         };
         for (size_t i = 0; files[i] != NULL; i++) {

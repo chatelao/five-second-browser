@@ -628,7 +628,6 @@ scan_and_connect_wifi() {
     if is_wifi_associated "$iface" "$st_out"; then
       usb_log "network" "NETWORK_FOUND=yes (ssid='$target_ssid' iface='$iface' autoconnect=1)"
       usb_log "network" "WIFI_ASSOCIATED=yes (ssid='$target_ssid' iface='$iface')"
-      printf '%s\n' "$st_out" | strip_ansi >> "$LOCAL_LOG_DIR/network.log" 2>/dev/null || true
       return 0
     fi
     if [[ "$_early_conn_sent" -eq 0 && $(( _i % 4 )) -eq 0 ]] && \
@@ -677,7 +676,6 @@ scan_and_connect_wifi() {
 
   if [[ "$assoc_ok" -eq 1 ]]; then
     usb_log "network" "WIFI_ASSOCIATED=yes (ssid='$target_ssid' iface='$iface')"
-    printf '%s\n' "$st_out" | strip_ansi >> "$LOCAL_LOG_DIR/network.log" 2>/dev/null || true
     return 0
   fi
 
@@ -887,6 +885,11 @@ do_boot() {
     CACHED_SSID="$(head -n 1 "$STATE_DIR/wifi_configured" 2>/dev/null | tr -d '\r\n' || true)"
   fi
 
+  # Start loading Wi-Fi driver/firmware immediately in parallel with config/wired checks
+  if [[ "$MOCK_MODE" != "1" ]] && command -v modprobe >/dev/null 2>&1; then
+    (modprobe iwlwifi 2>/dev/null; modprobe iwlmvm 2>/dev/null) >/dev/null 2>&1 &
+  fi
+
   import_external_wifi_config
 
   if [[ "$MOCK_MODE" == "1" ]]; then
@@ -899,11 +902,6 @@ do_boot() {
 
   if try_wired_ethernet; then
     return 0
-  fi
-
-  if command -v modprobe >/dev/null 2>&1; then
-    modprobe iwlwifi 2>/dev/null || true
-    modprobe iwlmvm 2>/dev/null || true
   fi
 
   if ! wait_for_wlan_if; then

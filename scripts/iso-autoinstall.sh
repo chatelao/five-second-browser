@@ -263,9 +263,9 @@ if [[ -f "$MOUNT_TARGET/usr/share/initramfs-tools/scripts/init-top/udev" ]]; the
   chmod +x "$MOUNT_TARGET/etc/initramfs-tools/scripts/init-top/udev"
 fi
 : > "$MOUNT_TARGET/etc/initramfs-tools/modules"
-# Keep only what is needed to mount the internal SATA SSD and bring up i915 + PS/2 keyboard;
-# psmouse, xhci_hcd, and usbhid are loaded asynchronously by 5s-init after pivot_root.
-for mod in ahci libahci libata sd_mod scsi_mod ext4 crc32c_generic jbd2 mbcache atkbd i8042 i915; do
+# Keep only what is needed to mount the internal SATA SSD + PS/2 keyboard;
+# i915, psmouse, xhci_hcd, and usbhid are loaded in parallel after pivot_root.
+for mod in ahci libahci libata sd_mod scsi_mod ext4 crc32c_generic jbd2 mbcache atkbd i8042; do
   echo "$mod" >> "$MOUNT_TARGET/etc/initramfs-tools/modules"
 done
 mkdir -p "$MOUNT_TARGET/etc/default"

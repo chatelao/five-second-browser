@@ -60,6 +60,10 @@ fi
 PROXY_READY="async"
 log_msg "5s-browser: proxy_ready=${PROXY_READY}, preparing Wayland & DRM..."
 
+if [[ ! -e /dev/dri/card0 && ! -e /dev/dri/card1 ]] && command -v modprobe >/dev/null 2>&1; then
+  modprobe i915 >/dev/null 2>&1 &
+fi
+
 EXT_DIR=""
 for _ext_cand in "/opt/5s-browser/ext" "$SCRIPT_DIR/../ext"; do
   if [[ -f "${_ext_cand}/manifest.json" ]]; then
@@ -78,6 +82,7 @@ BASE_CHROMIUM_FLAGS=(
   "--log-level=2"
   "--no-crash-upload"
   "--disable-breakpad"
+  "--disable-crash-reporter"
   "--renderer-process-limit=2"
   "--process-per-site"
   "--js-flags=--max-old-space-size=768"
