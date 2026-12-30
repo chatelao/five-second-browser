@@ -132,6 +132,9 @@ for _cfg_cand in "$STATE_DIR/wifi.txt" "/boot/efi/wifi.txt" "/boot/efi/WIFI.TXT"
             export XKB_DEFAULT_LAYOUT="$_v"
           fi
           ;;
+        KEYBOARD_VARIANT)
+          export XKB_DEFAULT_VARIANT="$_v"
+          ;;
         TIMEZONE)
           if [[ -n "$_v" ]]; then
             export TZ="$_v"
@@ -149,6 +152,7 @@ for _cfg_cand in "$STATE_DIR/wifi.txt" "/boot/efi/wifi.txt" "/boot/efi/WIFI.TXT"
 done
 
 export XKB_DEFAULT_LAYOUT="${XKB_DEFAULT_LAYOUT:-ch}"
+export XKB_DEFAULT_VARIANT="${XKB_DEFAULT_VARIANT:-}"
 export XDG_VTNR="${XDG_VTNR:-1}"
 export WLR_LIBINPUT_NO_DEVICES="${WLR_LIBINPUT_NO_DEVICES:-1}"
 export WLR_RENDERER_ALLOW_SOFTWARE="${WLR_RENDERER_ALLOW_SOFTWARE:-1}"

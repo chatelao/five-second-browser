@@ -91,6 +91,27 @@ if [[ -n "$LIVE_DISK" && "$TARGET_DISK" == "$LIVE_DISK" ]]; then
   false
 fi
 
+if [[ "${AUTO_CONFIRM:-0}" != "1" ]] && ! grep -qw '5s_autoinstall_yes=1' /proc/cmdline 2>/dev/null; then
+  TARGET_INFO="$(lsblk -dno SIZE,MODEL "$TARGET_DISK" 2>/dev/null | xargs || echo "unknown size")"
+  echo ""
+  echo "============================================================"
+  echo "WARNING: ALL DATA ON ${TARGET_DISK} (${TARGET_INFO}) WILL BE"
+  echo "PERMANENTLY ERASED!"
+  echo "============================================================"
+  printf "Type 'yes' to erase %s and install 5s-browser: " "$TARGET_DISK"
+  CONFIRM=""
+  if ! IFS= read -r CONFIRM; then
+    CONFIRM=""
+  fi
+  if [[ "$CONFIRM" != "yes" ]]; then
+    echo ""
+    echo "Installation aborted. No disks were modified."
+    echo "Dropping to recovery shell..."
+    exec /bin/bash
+  fi
+  echo ""
+fi
+
 # 3. Partition target disk: 128MiB FAT32 ESP + ext4 root (supports both UEFI F.77 and Legacy BIOS)
 echo "Partitioning $TARGET_DISK..."
 parted -s "$TARGET_DISK" mklabel msdos

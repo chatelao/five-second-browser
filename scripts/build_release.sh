@@ -54,6 +54,25 @@ if [ ! -f /etc/hosts ]; then
   printf '127.0.0.1\tlocalhost 5s-browser\n::1\t\tlocalhost\n' > /etc/hosts
   chmod 0644 /etc/hosts
 fi
+if [ ! -f /etc/default/keyboard ]; then
+  mkdir -p /etc/default
+  cat > /etc/default/keyboard <<'KBD_EOF'
+# Default keyboard layout for 5s-browser (Swiss German)
+XKBMODEL="pc105"
+XKBLAYOUT="ch"
+XKBVARIANT=""
+XKBOPTIONS=""
+BACKSPACE="guess"
+KBD_EOF
+  chmod 0644 /etc/default/keyboard
+fi
+if [ ! -f /etc/vconsole.conf ]; then
+  cat > /etc/vconsole.conf <<'VC_EOF'
+KEYMAP=sg-latin1
+XKBLAYOUT=ch
+VC_EOF
+  chmod 0644 /etc/vconsole.conf
+fi
 EOF
 chmod 0755 "$DEB_ROOT/DEBIAN/postinst"
 

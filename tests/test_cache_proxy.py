@@ -81,6 +81,7 @@ def main() -> None:
                 assert resp.getcode() == 200
                 assert "Connect to Wi-Fi" in setup_html
                 assert "Scan Wi-Fi Networks" in setup_html
+                assert 'id="btn-toggle-pw"' in setup_html
                 assert "Watch DVD / Blu-ray Offline" in setup_html
 
             with urllib.request.urlopen(f"http://127.0.0.1:{proxy_port}/__5s__/wifi-scan") as resp:

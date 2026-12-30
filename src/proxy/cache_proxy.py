@@ -1018,6 +1018,10 @@ def render_wifi_setup_html(features: dict[str, bool] | None = None) -> bytes:
   .net-item:hover {{ background: #1e293b; }}
   .diag-link {{ margin-top: 12px; text-align: center; font-size: 12px; color: #64748b; }}
   .diag-link a {{ color: #38bdf8; text-decoration: none; }}
+  .pw-wrap {{ display: flex; gap: 8px; margin-bottom: 14px; }}
+  .pw-wrap input {{ flex: 1; margin-bottom: 0; }}
+  .btn-toggle-pw {{ width: auto; flex: 0 0 auto; padding: 0 12px; background: #334155; color: #e2e8f0; font-size: 13px; font-weight: normal; border-radius: 6px; border: 1px solid #475569; cursor: pointer; }}
+  .btn-toggle-pw:hover {{ background: #475569; }}
   #msg {{ margin-top: 12px; font-size: 13px; color: #fbbf24; min-height: 18px; }}
 </style>
 </head>
@@ -1031,7 +1035,10 @@ def render_wifi_setup_html(features: dict[str, bool] | None = None) -> bytes:
       <label for="ssid">Wi-Fi Name (SSID)</label>
       <input id="ssid" name="ssid" type="text" required autofocus placeholder="Your Wi-Fi network">
       <label for="password">Wi-Fi Password</label>
-      <input id="password" name="password" type="password" placeholder="WPA2 passphrase">
+      <div class="pw-wrap">
+        <input id="password" name="password" type="password" placeholder="WPA2 passphrase">
+        <button id="btn-toggle-pw" type="button" class="btn-toggle-pw" aria-label="Show password" aria-pressed="false">Show</button>
+      </div>
       <button type="submit">Connect &amp; Start</button>
     </form>
     {disc_btn_html}
@@ -1040,6 +1047,20 @@ def render_wifi_setup_html(features: dict[str, bool] | None = None) -> bytes:
   </div>
   <script>
     {disc_js}
+    (function () {{
+      const pwInput = document.getElementById("password");
+      const toggleBtn = document.getElementById("btn-toggle-pw");
+      if (pwInput && toggleBtn) {{
+        toggleBtn.addEventListener("click", function () {{
+          const showing = pwInput.type === "text";
+          pwInput.type = showing ? "password" : "text";
+          toggleBtn.textContent = showing ? "Show" : "Hide";
+          toggleBtn.setAttribute("aria-label", showing ? "Show password" : "Hide password");
+          toggleBtn.setAttribute("aria-pressed", showing ? "false" : "true");
+          pwInput.focus();
+        }});
+      }}
+    }})();
     window.addEventListener("keydown", function (e) {{
       if (e.key === "F12") {{ e.preventDefault(); window.location.href = "/diag"; }}
     }});

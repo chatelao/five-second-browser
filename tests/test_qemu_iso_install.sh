@@ -93,6 +93,7 @@ else
   echo "[iso-e2e] /dev/kvm unavailable; falling back to QEMU TCG software emulation"
 fi
 
+INSTALL_QEMU_MON="$WORK_DIR/qemu-install-monitor.sock"
 INSTALL_QEMU_ARGS=(
   -machine "$QEMU_MACHINE"
   -cpu "qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt,-avx,-avx2"
@@ -102,6 +103,7 @@ INSTALL_QEMU_ARGS=(
   -display none
   -net none
   -serial "file:${INSTALL_SERIAL}"
+  -monitor "unix:${INSTALL_QEMU_MON},server,nowait"
   -no-reboot
   -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}"
   -drive "id=ssd,if=none,format=raw,cache=unsafe,file=${TARGET_IMG}"
@@ -123,9 +125,18 @@ QEMU_PID=$!
 
 INSTALL_TIMED_OUT=0
 INSTALL_FAILED=0
+SENT_CONFIRM_YES=0
 INSTALL_FATAL_RE="ERROR: 5s-browser installer failed|Kernel panic|Invalid opcode|Attempted to kill init"
 INSTALL_DEADLINE=$((SECONDS + INSTALL_TIMEOUT_SEC))
 while kill -0 "$QEMU_PID" 2>/dev/null; do
+  if [[ "$SENT_CONFIRM_YES" == "0" && -S "$INSTALL_QEMU_MON" ]] && grep -q "Type 'yes' to erase" "$INSTALL_SERIAL" 2>/dev/null; then
+    echo "[iso-e2e] Installer confirmation prompt detected; typing 'yes'..."
+    for _k in y e s ret; do
+      python3 "$ROOT_DIR/tests/verify_qemu_screen.py" --monitor "$INSTALL_QEMU_MON" --sendkey "$_k" >/dev/null 2>&1 || true
+      sleep 0.15
+    done
+    SENT_CONFIRM_YES=1
+  fi
   if grep -qE "$INSTALL_FATAL_RE" "$INSTALL_SERIAL" 2>/dev/null; then
     INSTALL_FAILED=1
     sleep 1
@@ -137,7 +148,7 @@ while kill -0 "$QEMU_PID" 2>/dev/null; do
     kill "$QEMU_PID" 2>/dev/null || true
     break
   fi
-  sleep 2
+  sleep 1
 done
 wait "$QEMU_PID" 2>/dev/null || true
 QEMU_PID=""
