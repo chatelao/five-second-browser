@@ -100,6 +100,13 @@ if [[ "${AUTO_CONFIRM:-0}" != "1" ]] && ! grep -qw '5s_autoinstall_yes=1' /proc/
   if command -v chvt >/dev/null 2>&1; then
     chvt 1 2>/dev/null || true
   fi
+  PREV_LOGLEVEL=""
+  if [[ -r /proc/sys/kernel/printk ]]; then
+    PREV_LOGLEVEL="$(awk '{print $1}' /proc/sys/kernel/printk 2>/dev/null || true)"
+  fi
+  if command -v dmesg >/dev/null 2>&1; then
+    dmesg -n 1 2>/dev/null || true
+  fi
   TARGET_INFO="$(lsblk -dno SIZE,MODEL "$TARGET_DISK" 2>/dev/null | xargs || echo "unknown size")"
   echo ""
   echo "============================================================"
@@ -155,6 +162,9 @@ PYEOF
     if ! IFS= read -r CONFIRM; then
       CONFIRM=""
     fi
+  fi
+  if [[ -n "$PREV_LOGLEVEL" ]] && command -v dmesg >/dev/null 2>&1; then
+    dmesg -n "$PREV_LOGLEVEL" 2>/dev/null || true
   fi
   echo ""
   echo "Confirmation input received: '${CONFIRM}'"

@@ -233,7 +233,7 @@ set default=0
 set timeout=3
 
 menuentry "Install 5s-browser automatically to internal disk (HP Pavilion 3825U)" {
-    linux /live/vmlinuz boot=live components loglevel=7 console=ttyS0,115200 console=tty0 5s_autoinstall=1
+    linux /live/vmlinuz boot=live components loglevel=7 console=ttyS0,115200 console=tty0 modprobe.blacklist=btusb,bluetooth,btintel systemd.mask=bluetooth.service 5s_autoinstall=1
     initrd /live/initrd.img
 }
 EOF

@@ -62,16 +62,27 @@ if [[ "$TARGET_CARD" != "PCH" && -w /etc/asound.conf ]]; then
 fi
 
 if command -v amixer >/dev/null 2>&1; then
-  for ctrl in Master Speaker Headphone PCM Front; do
-    amixer -c "$TARGET_CARD" -q sset "$ctrl" 85% unmute 2>/dev/null || true
+  # Keep all downstream ALSA mixer stages at 100% (0 dB) so volume is not
+  # attenuated multiple times in series (e.g. Master 85% * Speaker 85% * PCM 85%
+  # drops ~20-27 dB on Realtek ALC3241).
+  for ctrl in Speaker "Bass Speaker" Headphone PCM Front Master; do
+    amixer -M -c "$TARGET_CARD" -q sset "$ctrl" 100% unmute 2>/dev/null || \
+      amixer -c "$TARGET_CARD" -q sset "$ctrl" 100% unmute 2>/dev/null || true
   done
   amixer -c "$TARGET_CARD" -q sset "Auto-Mute Mode" Enabled 2>/dev/null || true
-  usb_log "audio" "unmuted mixer controls on card $TARGET_CARD"
+  usb_log "audio" "unmuted mixer controls on card $TARGET_CARD (100% / 0 dB)"
 fi
 
 if command -v aplay >/dev/null 2>&1; then
   {
     echo "--- aplay -l ---"
     aplay -l 2>&1 || true
+  } >> "$STATE_DIR/logs/audio.log" 2>/dev/null || true
+fi
+
+if command -v amixer >/dev/null 2>&1; then
+  {
+    echo "--- amixer (-c $TARGET_CARD) ---"
+    amixer -c "$TARGET_CARD" 2>&1 || true
   } >> "$STATE_DIR/logs/audio.log" 2>/dev/null || true
 fi

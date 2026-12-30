@@ -524,7 +524,9 @@ class ProxyState:
         bri = 80
         if os.environ.get("MOCK_MODE", "0") != "1":
             try:
-                res = subprocess.run(["amixer", "get", "Master"], capture_output=True, text=True, timeout=1.5, check=False)
+                res = subprocess.run(["amixer", "-M", "get", "Master"], capture_output=True, text=True, timeout=1.5, check=False)
+                if res.returncode != 0:
+                    res = subprocess.run(["amixer", "get", "Master"], capture_output=True, text=True, timeout=1.5, check=False)
                 m = re.search(r"\[(\d{1,3})%\]", res.stdout or "")
                 if m:
                     vol = max(0, min(100, int(m.group(1))))
@@ -554,7 +556,10 @@ class ProxyState:
         pct = max(0, min(100, int(pct)))
         if os.environ.get("MOCK_MODE", "0") != "1" and shutil.which("amixer"):
             try:
-                subprocess.run(["amixer", "-q", "sset", "Master", f"{pct}%", "unmute"], timeout=1.5, check=False)
+                subprocess.run(["amixer", "-M", "-q", "sset", "Master", f"{pct}%", "unmute"], timeout=1.5, check=False)
+                if pct > 0:
+                    for ctrl in ("Speaker", "Bass Speaker", "Headphone", "PCM", "Front"):
+                        subprocess.run(["amixer", "-M", "-q", "sset", ctrl, "100%", "unmute"], timeout=1.0, check=False)
             except Exception:
                 return False, pct
         return True, pct
