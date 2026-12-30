@@ -94,6 +94,10 @@ BASE_CHROMIUM_FLAGS=(
   "--disable-client-side-phishing-detection"
   "--disable-domain-reliability"
   "--no-pings"
+  "--disable-speech-api"
+  "--no-service-autorun"
+  "--disable-renderer-backgrounding"
+  "--disable-backgrounding-occluded-windows"
   "--disable-features=Vulkan,Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider"
 )
 
@@ -188,14 +192,19 @@ if [[ "$EUID" -eq 0 ]]; then
     chown "${RUN_UID}:${RUN_GID}" "$XDG_RUNTIME_DIR"
     chmod 0700 "$XDG_RUNTIME_DIR"
     mkdir -p "$STATE_DIR/profiles"
-    if [[ "$(stat -c %u "$STATE_DIR" 2>/dev/null || echo -1)" != "$RUN_UID" ]]; then
-      chown "${RUN_UID}:${RUN_GID}" "$STATE_DIR" 2>/dev/null || true
-    fi
-    for _dir in "$HOME" "$STATE_DIR/chromium_cache" "$STATE_DIR/chromium_profile" "$STATE_DIR/profiles"; do
-      if [[ "$(stat -c %u "$_dir" 2>/dev/null || echo -1)" != "$RUN_UID" ]]; then
-        chown -R "${RUN_UID}:${RUN_GID}" "$_dir"
+    _own_stamp="$STATE_DIR/.ownership_ok"
+    _want_own="${RUN_UID}:${RUN_GID}"
+    if [[ ! -f "$_own_stamp" || "$(< "$_own_stamp")" != "$_want_own" ]]; then
+      if [[ "$(stat -c %u "$STATE_DIR" 2>/dev/null || echo -1)" != "$RUN_UID" ]]; then
+        chown "${RUN_UID}:${RUN_GID}" "$STATE_DIR" 2>/dev/null || true
       fi
-    done
+      for _dir in "$HOME" "$STATE_DIR/chromium_cache" "$STATE_DIR/chromium_profile" "$STATE_DIR/profiles"; do
+        if [[ "$(stat -c %u "$_dir" 2>/dev/null || echo -1)" != "$RUN_UID" ]]; then
+          chown -R "${RUN_UID}:${RUN_GID}" "$_dir"
+        fi
+      done
+      printf '%s\n' "$_want_own" > "$_own_stamp" 2>/dev/null || true
+    fi
   else
     export HOME="${HOME:-/root}"
     export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/0}"

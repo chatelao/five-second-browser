@@ -101,6 +101,10 @@ mount "$EFI_PART" "$MNT_DIR/boot/efi"
 
 for required in \
   "$MNT_DIR/boot/efi/EFI/BOOT/BOOTX64.EFI" \
+  "$MNT_DIR/boot/efi/vmlinuz" \
+  "$MNT_DIR/boot/efi/initrd.img" \
+  "$MNT_DIR/boot/efi/loader/loader.conf" \
+  "$MNT_DIR/boot/efi/loader/entries/5s-browser.conf" \
   "$MNT_DIR/boot/grub/grub.cfg"; do
   if [[ ! -e "$required" ]]; then
     echo "ERROR: Missing $required in USB/SD image" >&2
@@ -137,17 +141,21 @@ else
   LAUNCH_SCRIPT="$MNT_DIR/opt/5s-browser/bin/5s-browser-launch.sh"
 fi
 
-if ! grep -q "init=/opt/5s-browser/bin/5s-init" "$MNT_DIR/boot/grub/grub.cfg"; then
-  echo "ERROR: grub.cfg missing init=/opt/5s-browser/bin/5s-init" >&2
-  exit 1
-fi
-if ! grep -q "root=LABEL=5s-usb-root" "$MNT_DIR/boot/grub/grub.cfg"; then
-  echo "ERROR: grub.cfg missing root=LABEL=5s-usb-root" >&2
-  exit 1
-fi
+for boot_cfg in "$MNT_DIR/boot/efi/loader/entries/5s-browser.conf" "$MNT_DIR/boot/grub/grub.cfg"; do
+  if ! grep -q "init=/opt/5s-browser/bin/5s-init" "$boot_cfg"; then
+    echo "ERROR: $boot_cfg missing init=/opt/5s-browser/bin/5s-init" >&2
+    exit 1
+  fi
+  if ! grep -q "root=LABEL=5s-usb-root" "$boot_cfg"; then
+    echo "ERROR: $boot_cfg missing root=LABEL=5s-usb-root" >&2
+    exit 1
+  fi
+done
 
 # Enable serial console logging and software renderer fallback ONLY on the temporary test image copy
-sed -i -E 's/(quiet )?loglevel=[0-7]/loglevel=7 console=ttyS0,115200 5s.e2e=1/g' "$MNT_DIR/boot/grub/grub.cfg"
+sed -i -E 's/(quiet )?loglevel=[0-7]/loglevel=7 console=ttyS0,115200 5s.e2e=1/g' \
+  "$MNT_DIR/boot/efi/loader/entries/5s-browser.conf" \
+  "$MNT_DIR/boot/grub/grub.cfg"
 # shellcheck disable=SC2016
 sed -i '/export LIBSEAT_BACKEND=/a export WLR_RENDERER=pixman\nexport WLR_RENDERER_ALLOW_SOFTWARE=1\nexport STALL_TIMEOUT_SEC=60\nmodprobe i915 2>&1 | while IFS= read -r line; do log_msg "modprobe i915: $line"; done || true' "$LAUNCH_SCRIPT"
 sync

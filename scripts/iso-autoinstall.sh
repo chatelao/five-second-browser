@@ -166,12 +166,12 @@ PYEOF
   echo ""
 fi
 
-# 3. Partition target disk: 128MiB FAT32 ESP + ext4 root (supports both UEFI F.77 and Legacy BIOS)
+# 3. Partition target disk: 256MiB FAT32 ESP + ext4 root (supports both Direct UEFI F.77 and Legacy BIOS)
 echo "Partitioning $TARGET_DISK..."
 parted -s "$TARGET_DISK" mklabel msdos
-parted -s "$TARGET_DISK" mkpart primary fat32 1MiB 129MiB
+parted -s "$TARGET_DISK" mkpart primary fat32 1MiB 257MiB
 parted -s "$TARGET_DISK" set 1 esp on
-parted -s "$TARGET_DISK" mkpart primary ext4 129MiB 100%
+parted -s "$TARGET_DISK" mkpart primary ext4 257MiB 100%
 parted -s "$TARGET_DISK" set 2 boot on
 partprobe "$TARGET_DISK" 2>/dev/null || true
 udevadm settle --timeout=5 2>/dev/null || sleep 2
@@ -220,24 +220,83 @@ mount --bind /dev "$MOUNT_TARGET/dev"
 mount --bind /proc "$MOUNT_TARGET/proc"
 mount --bind /sys "$MOUNT_TARGET/sys"
 
-# Slim initramfs for internal SATA SSD (drop live-boot, keep only SATA/ext4/i915)
+# Slim initramfs for internal SATA SSD (drop live-boot, keep SATA/ext4/i915/touchpad/USB HID)
 rm -f "$MOUNT_TARGET/etc/initramfs-tools/conf.d/"*live* \
       "$MOUNT_TARGET/usr/share/initramfs-tools/scripts/init-bottom/"*live* 2>/dev/null || true
-mkdir -p "$MOUNT_TARGET/etc/initramfs-tools/conf.d"
+mkdir -p "$MOUNT_TARGET/etc/initramfs-tools/conf.d" "$MOUNT_TARGET/etc/initramfs-tools/scripts/init-top"
 cat > "$MOUNT_TARGET/etc/initramfs-tools/conf.d/5s-fastboot.conf" <<'EOF'
 COMPRESS=lz4
 COMPRESSLEVEL=1
 MODULES=list
 EOF
+cat > "$MOUNT_TARGET/etc/initramfs-tools/scripts/init-top/00-5s-boot-mark" <<'EOF'
+#!/bin/sh
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "${1:-}" in
+  prereqs) prereqs; exit 0 ;;
+esac
+mkdir -p /run
+if [ -r /proc/uptime ]; then
+  read -r up _ < /proc/uptime
+  echo "initramfs_top_uptime=${up}" >> /run/5s-boot-marks
+fi
+EOF
+chmod +x "$MOUNT_TARGET/etc/initramfs-tools/scripts/init-top/00-5s-boot-mark"
+if [[ -f "$MOUNT_TARGET/usr/share/initramfs-tools/scripts/init-top/udev" ]]; then
+  cp "$MOUNT_TARGET/usr/share/initramfs-tools/scripts/init-top/udev" \
+     "$MOUNT_TARGET/etc/initramfs-tools/scripts/init-top/udev"
+  sed -i 's/udevadm settle/udevadm settle --timeout=1/g' \
+     "$MOUNT_TARGET/etc/initramfs-tools/scripts/init-top/udev"
+  sed -i 's/udevadm trigger --type=devices --action=add/udevadm trigger --type=devices --action=add --subsystem-match=pci --subsystem-match=usb --subsystem-match=scsi --subsystem-match=block --subsystem-match=drm --subsystem-match=input/g' \
+     "$MOUNT_TARGET/etc/initramfs-tools/scripts/init-top/udev"
+  chmod +x "$MOUNT_TARGET/etc/initramfs-tools/scripts/init-top/udev"
+fi
 : > "$MOUNT_TARGET/etc/initramfs-tools/modules"
-for mod in ahci libahci libata sd_mod scsi_mod ext4 crc32c_generic jbd2 mbcache atkbd i8042 i915; do
+for mod in ahci libahci libata sd_mod scsi_mod ext4 crc32c_generic jbd2 mbcache atkbd i8042 psmouse hid usbhid hid_generic xhci_pci xhci_hcd i915; do
   echo "$mod" >> "$MOUNT_TARGET/etc/initramfs-tools/modules"
 done
 chroot "$MOUNT_TARGET" update-initramfs -u || true
 
 chroot "$MOUNT_TARGET" grub-install --target=i386-pc --recheck "$TARGET_DISK" || true
-chroot "$MOUNT_TARGET" grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --no-nvram || true
+chroot "$MOUNT_TARGET" grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=GRUB --no-nvram || true
 chroot "$MOUNT_TARGET" update-grub
+
+SDBOOT_EFI=""
+for cand in \
+  "$MOUNT_TARGET/opt/5s-browser/boot/systemd-bootx64.efi" \
+  "$MOUNT_TARGET/usr/lib/systemd/boot/efi/systemd-bootx64.efi"; do
+  if [[ -f "$cand" ]]; then
+    SDBOOT_EFI="$cand"
+    break
+  fi
+done
+if [[ -z "$SDBOOT_EFI" ]]; then
+  echo "ERROR: systemd-bootx64.efi not found on installed target." >&2
+  false
+fi
+
+SSD_VMLINUZ="$(find "$MOUNT_TARGET/boot" -maxdepth 1 -name 'vmlinuz-*' | sort | tail -n 1)"
+SSD_INITRD="$(find "$MOUNT_TARGET/boot" -maxdepth 1 -name 'initrd.img-*' | sort | tail -n 1)"
+mkdir -p "$MOUNT_TARGET/boot/efi/EFI/BOOT" "$MOUNT_TARGET/boot/efi/EFI/systemd" "$MOUNT_TARGET/boot/efi/loader/entries"
+cp -f "$SDBOOT_EFI" "$MOUNT_TARGET/boot/efi/EFI/BOOT/BOOTX64.EFI"
+cp -f "$SDBOOT_EFI" "$MOUNT_TARGET/boot/efi/EFI/systemd/systemd-bootx64.efi"
+cp -f "$SSD_VMLINUZ" "$MOUNT_TARGET/boot/efi/vmlinuz"
+cp -f "$SSD_INITRD" "$MOUNT_TARGET/boot/efi/initrd.img"
+
+cat > "$MOUNT_TARGET/boot/efi/loader/loader.conf" <<'EOF'
+default 5s-browser.conf
+timeout 0
+editor no
+console-mode keep
+EOF
+
+cat > "$MOUNT_TARGET/boot/efi/loader/entries/5s-browser.conf" <<'EOF'
+title 5s-browser (SSD Direct UEFI)
+linux /vmlinuz
+initrd /initrd.img
+options root=LABEL=5s-root ro quiet loglevel=3 log_buf_len=4M rd.udev.log_level=3 mitigations=off intel_iommu=off initcall_blacklist=crb_acpi_driver_init usb-storage.delay_use=0 i915.fastboot=1 vt.global_cursor_default=0 modprobe.blacklist=btusb,bluetooth,uvcvideo,pcspkr,hp_accel,lis3lv02d,i801_smbus,at24,intel_rapl_common,intel_rapl_msr,hp_wmi init=/opt/5s-browser/bin/5s-init
+EOF
 
 umount "$MOUNT_TARGET/sys" "$MOUNT_TARGET/proc" "$MOUNT_TARGET/dev" "$MOUNT_TARGET/boot/efi" "$MOUNT_TARGET"
 sync

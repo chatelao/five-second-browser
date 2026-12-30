@@ -223,6 +223,10 @@ mount "$EFI_PART" "$MNT_DIR/boot/efi"
 
 for required in \
   "$MNT_DIR/boot/efi/EFI/BOOT/BOOTX64.EFI" \
+  "$MNT_DIR/boot/efi/vmlinuz" \
+  "$MNT_DIR/boot/efi/initrd.img" \
+  "$MNT_DIR/boot/efi/loader/loader.conf" \
+  "$MNT_DIR/boot/efi/loader/entries/5s-browser.conf" \
   "$MNT_DIR/boot/grub/grub.cfg" \
   "$MNT_DIR/etc/fstab" \
   "$MNT_DIR/opt/5s-browser/bin/5s-init" \
@@ -247,16 +251,25 @@ if ! grep -q "LABEL=5s-root" "$MNT_DIR/etc/fstab" || ! grep -q "LABEL=5S-EFI" "$
   exit 1
 fi
 
-if ! grep -q "init=/opt/5s-browser/bin/5s-init" "$MNT_DIR/boot/grub/grub.cfg"; then
-  echo "ERROR: Installed grub.cfg missing init=/opt/5s-browser/bin/5s-init" >&2
-  cat "$MNT_DIR/boot/grub/grub.cfg" >&2 || true
+for boot_cfg in "$MNT_DIR/boot/efi/loader/entries/5s-browser.conf" "$MNT_DIR/boot/grub/grub.cfg"; do
+  if ! grep -q "init=/opt/5s-browser/bin/5s-init" "$boot_cfg"; then
+    echo "ERROR: Installed $boot_cfg missing init=/opt/5s-browser/bin/5s-init" >&2
+    cat "$boot_cfg" >&2 || true
+    exit 1
+  fi
+done
+if ! grep -q "root=LABEL=5s-root" "$MNT_DIR/boot/efi/loader/entries/5s-browser.conf"; then
+  echo "ERROR: Installed 5s-browser.conf missing root=LABEL=5s-root" >&2
+  cat "$MNT_DIR/boot/efi/loader/entries/5s-browser.conf" >&2 || true
   exit 1
 fi
 
-echo "[iso-e2e] Installed SSD layout verified (EFI, root, fstab, GRUB, autoinstall hook removed)."
+echo "[iso-e2e] Installed SSD layout verified (EFI Direct UEFI, root, fstab, GRUB fallback, autoinstall hook removed)."
 
 # Enable serial console logging and software renderer fallback ONLY for the Phase 2 QEMU boot check
-sed -i -E 's/(quiet )?loglevel=[0-7]/loglevel=7 console=ttyS0,115200 5s.e2e=1/g' "$MNT_DIR/boot/grub/grub.cfg"
+sed -i -E 's/(quiet )?loglevel=[0-7]/loglevel=7 console=ttyS0,115200 5s.e2e=1/g' \
+  "$MNT_DIR/boot/efi/loader/entries/5s-browser.conf" \
+  "$MNT_DIR/boot/grub/grub.cfg"
 # shellcheck disable=SC2016
 sed -i '/export LIBSEAT_BACKEND=/a export WLR_RENDERER=pixman\nexport WLR_RENDERER_ALLOW_SOFTWARE=1\nexport STALL_TIMEOUT_SEC=60\nmodprobe i915 2>&1 | while IFS= read -r line; do log_msg "modprobe i915: $line"; done || true' \
   "$MNT_DIR/opt/5s-browser/bin/5s-browser-launch.sh"

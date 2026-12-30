@@ -124,6 +124,19 @@ echo "2b. Installing 5s-browser package..."
 cp "$DEB_FILE" "$ROOTFS/tmp/5s-browser.deb"
 chroot "$ROOTFS" dpkg -i /tmp/5s-browser.deb
 rm -f "$ROOTFS/tmp/5s-browser.deb" "$ROOTFS/usr/sbin/policy-rc.d"
+if [[ ! -f "$ROOTFS/opt/5s-browser/boot/systemd-bootx64.efi" ]]; then
+  mkdir -p "$ROOTFS/opt/5s-browser/boot"
+  if [[ -f /usr/lib/systemd/boot/efi/systemd-bootx64.efi ]]; then
+    cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi "$ROOTFS/opt/5s-browser/boot/systemd-bootx64.efi"
+  else
+    chroot "$ROOTFS" apt-get update
+    DEBIAN_FRONTEND=noninteractive INITRD=No chroot "$ROOTFS" apt-get install -y --no-install-recommends systemd-boot-efi
+    if [[ -f "$ROOTFS/usr/lib/systemd/boot/efi/systemd-bootx64.efi" ]]; then
+      cp "$ROOTFS/usr/lib/systemd/boot/efi/systemd-bootx64.efi" "$ROOTFS/opt/5s-browser/boot/systemd-bootx64.efi"
+    fi
+  fi
+  chmod 0644 "$ROOTFS/opt/5s-browser/boot/systemd-bootx64.efi" 2>/dev/null || true
+fi
 chroot "$ROOTFS" apt-get clean
 
 if ! chroot "$ROOTFS" id -u kiosk >/dev/null 2>&1; then

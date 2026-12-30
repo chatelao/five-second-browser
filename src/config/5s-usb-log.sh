@@ -115,6 +115,11 @@ capture_pre_init_timing() {
     echo "=== 5s-browser pre-init & boot gap timing ==="
     echo "captured_at_uptime: $(cat /proc/uptime 2>/dev/null || echo unknown)"
     echo "cmdline: $(cat /proc/cmdline 2>/dev/null || echo unknown)"
+    local loader_info=""
+    if [[ -r /sys/firmware/efi/efivars/LoaderInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f ]]; then
+      loader_info="$(dd if=/sys/firmware/efi/efivars/LoaderInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f bs=1 skip=4 2>/dev/null | tr -d '\0' || true)"
+    fi
+    echo "uefi_loader: ${loader_info:-unknown}"
     echo "--- /run/5s-boot-marks ---"
     if [[ -f /run/5s-boot-marks ]]; then
       cat /run/5s-boot-marks 2>/dev/null || true

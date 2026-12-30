@@ -203,6 +203,72 @@ static void attach_tty1_console(void) {
     }
 }
 
+static void fix_drm_permissions(void) {
+    DIR *dir = opendir("/dev/dri");
+    if (!dir) return;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        if (strncmp(ent->d_name, "renderD", 7) != 0) continue;
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), "/dev/dri/%s", ent->d_name);
+        (void)chmod(path, 0666);
+    }
+    closedir(dir);
+}
+
+static void start_system_dbus_early(void) {
+    if (access("/run/dbus/system_bus_socket", F_OK) == 0) return;
+    if (access("/usr/bin/dbus-daemon", X_OK) != 0) return;
+    if ((access("/etc/machine-id", F_OK) != 0 || access("/var/lib/dbus/machine-id", F_OK) != 0) &&
+        access("/usr/bin/dbus-uuidgen", X_OK) == 0) {
+        char *uuid_argv[] = {"/usr/bin/dbus-uuidgen", "--ensure", NULL};
+        (void)run_sync_cmd("/usr/bin/dbus-uuidgen", uuid_argv);
+    }
+    char *dbus_argv[] = {"/usr/bin/dbus-daemon", "--system", "--fork", "--nopidfile", NULL};
+    (void)run_sync_cmd("/usr/bin/dbus-daemon", dbus_argv);
+}
+
+static int is_fast_internal_root(void) {
+    FILE *f = fopen("/proc/mounts", "r");
+    if (!f) return 0;
+    char line[1024];
+    char dev[256] = {0}, fstype[128] = {0};
+    int found = 0;
+    while (fgets(line, sizeof(line), f)) {
+        char *saveptr = NULL;
+        char *tok_dev = strtok_r(line, " \t", &saveptr);
+        char *tok_mnt = strtok_r(NULL, " \t", &saveptr);
+        char *tok_fs = strtok_r(NULL, " \t", &saveptr);
+        if (tok_dev && tok_mnt && tok_fs && strcmp(tok_mnt, "/") == 0) {
+            snprintf(dev, sizeof(dev), "%s", tok_dev);
+            snprintf(fstype, sizeof(fstype), "%s", tok_fs);
+            found = 1;
+            break;
+        }
+    }
+    fclose(f);
+    if (!found) return 0;
+    if (strcmp(fstype, "overlay") == 0 || strcmp(fstype, "squashfs") == 0 ||
+        strcmp(fstype, "rootfs") == 0 || strcmp(fstype, "tmpfs") == 0) {
+        return 0;
+    }
+    if (strncmp(dev, "/dev/", 5) != 0) return 0;
+
+    const char *bname = dev + 5;
+    char rem_path[PATH_MAX];
+    snprintf(rem_path, sizeof(rem_path), "/sys/class/block/%s/../removable", bname);
+    int fd = open(rem_path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        snprintf(rem_path, sizeof(rem_path), "/sys/class/block/%s/removable", bname);
+        fd = open(rem_path, O_RDONLY | O_CLOEXEC);
+    }
+    if (fd < 0) return 0;
+    char ch = '\0';
+    ssize_t n = read(fd, &ch, 1);
+    close(fd);
+    return (n == 1 && ch == '0');
+}
+
 static void setup_pid1_mounts(void) {
     setenv("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", 0);
     mkdir("/proc", 0755);
@@ -247,23 +313,72 @@ static void setup_pid1_mounts(void) {
     }
     attach_tty1_console();
     bring_up_loopback();
+    fix_drm_permissions();
 
-    if (access("/lib/systemd/systemd-udevd", X_OK) == 0) {
+    mkdir("/run/dbus", 0755);
+    mkdir("/var/lib/dbus", 0755);
+    start_system_dbus_early();
+}
+
+static pid_t spawn_udevd_early_async(void) {
+    if (access("/lib/systemd/systemd-udevd", X_OK) != 0) return -1;
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        (void)setpgid(0, 0);
+        pin_cpus(1, 3);
+        errno = 0;
+        if (nice(5) == -1 && errno != 0) {
+            /* Best-effort priority adjustment */
+        }
         char *udevd_argv[] = {"/lib/systemd/systemd-udevd", "--daemon", NULL};
         (void)run_sync_cmd("/lib/systemd/systemd-udevd", udevd_argv);
         if (access("/usr/bin/udevadm", X_OK) == 0) {
             char *trig_fast_argv[] = {
                 "/usr/bin/udevadm", "trigger", "--type=devices", "--action=add",
-                "--subsystem-match=drm", "--subsystem-match=input", NULL
+                "--subsystem-match=drm", "--subsystem-match=input",
+                "--subsystem-match=block", NULL
             };
-            char *settle_fast_argv[] = {"/usr/bin/udevadm", "settle", "--timeout=1", NULL};
             (void)run_sync_cmd("/usr/bin/udevadm", trig_fast_argv);
-            (void)run_sync_cmd("/usr/bin/udevadm", settle_fast_argv);
         }
+        _exit(0);
     }
+    return pid;
+}
 
-    mkdir("/run/dbus", 0755);
-    mkdir("/var/lib/dbus", 0755);
+static pid_t spawn_ssd_readahead_async(void) {
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        (void)setpgid(0, 0);
+        pin_cpus(1, 3);
+        set_idle_ioprio();
+        errno = 0;
+        if (nice(10) == -1 && errno != 0) {
+            /* Best-effort priority adjustment */
+        }
+        static const char *const files[] = {
+            "/usr/bin/cage",
+            "/usr/lib/x86_64-linux-gnu/dri/i965_drv_video.so",
+            "/usr/lib/chromium/chromium",
+            "/usr/lib/chromium/icudtl.dat",
+            "/usr/lib/chromium/v8_context_snapshot.bin",
+            "/usr/lib/chromium/resources.pak",
+            "/usr/lib/chromium/chrome_100_percent.pak",
+            NULL
+        };
+        for (size_t i = 0; files[i] != NULL; i++) {
+            int fd = open(files[i], O_RDONLY | O_CLOEXEC);
+            if (fd < 0) continue;
+            struct stat st;
+            if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
+                (void)readahead(fd, 0, (size_t)st.st_size);
+            }
+            close(fd);
+        }
+        _exit(0);
+    }
+    return pid;
 }
 
 static pid_t spawn_udev_trigger_async(void) {
@@ -554,7 +669,7 @@ int main(int argc, char **argv) {
 
     if (access(frame_path, R_OK) == 0 && access(splash_bin, X_OK) == 0) {
         char *splash_argv[] = {splash_bin, "--restore", frame_path, NULL};
-        if (getpid() == 1 && !test_mode) {
+        if (getpid() == 1 && !test_mode && getenv("FB_DEVICE") == NULL) {
             (void)spawn_pinned(0, 2, -5, splash_bin, splash_argv);
         } else {
             (void)run_sync_cmd(splash_bin, splash_argv);
@@ -591,14 +706,36 @@ int main(int argc, char **argv) {
     pid_t zram_pid = -1;
     pid_t audio_pid = -1;
     pid_t optical_pid = -1;
+    pid_t udev_early_pid = -1;
+    pid_t readahead_pid = -1;
     pid_t udev_pid = -1;
     pid_t tty2_pid = -1;
     int wdt_fd = -1;
     pthread_t pwr_tid;
     int pwr_tid_started = 0;
+    int net_started = 0;
     int deferred_started = 0;
+    int fast_internal_root = 0;
 
     if (getpid() == 1 && !test_mode) {
+        fast_internal_root = is_fast_internal_root();
+        log_boot("5s-init: root class=%s", fast_internal_root ? "internal-ssd" : "usb-or-overlay");
+        udev_early_pid = spawn_udevd_early_async();
+        if (udev_early_pid > 0) {
+            log_boot("5s-init: spawned async udevd+fast-trigger (pid=%d)", (int)udev_early_pid);
+        }
+        if (fast_internal_root) {
+            readahead_pid = spawn_ssd_readahead_async();
+            if (readahead_pid > 0) {
+                log_boot("5s-init: spawned SSD readahead (pid=%d)", (int)readahead_pid);
+            }
+            if (access(net_bin, X_OK) == 0) {
+                char *net_argv[] = {net_bin, "--boot", "--state-dir", state_arg, NULL};
+                net_pid = spawn_pinned_prio(1, 3, 10, 1, net_bin, net_argv);
+                net_started = 1;
+                log_boot("5s-init: spawned 5s-net-fast.sh early on internal SSD (pid=%d)", (int)net_pid);
+            }
+        }
         if (is_debug_tty_enabled(state_dir)) {
             tty2_pid = spawn_debug_tty2();
             log_boot("5s-init: debug tty2 enabled (pid=%d)", (int)tty2_pid);
@@ -612,6 +749,7 @@ int main(int argc, char **argv) {
         }
     } else {
         /* Test mode / non-PID1: start Track B immediately to preserve test contracts */
+        net_started = 1;
         deferred_started = 1;
         if (access(net_bin, X_OK) == 0) {
             char *net_argv[] = {net_bin, "--boot", "--state-dir", state_arg, NULL};
@@ -660,6 +798,18 @@ int main(int argc, char **argv) {
     long next_usb_log_sync_ms = 20000L;
 
     while (!g_shutdown_requested) {
+        if (!net_started && getpid() == 1 && !test_mode) {
+            int app_ready = (access("/run/5s-first-app-served", F_OK) == 0);
+            if (app_ready || elapsed_ms_since(&g_boot_ts) >= 1500L) {
+                net_started = 1;
+                if (access(net_bin, X_OK) == 0) {
+                    char *net_argv[] = {net_bin, "--boot", "--state-dir", state_arg, NULL};
+                    net_pid = spawn_pinned_prio(1, 3, 10, 1, net_bin, net_argv);
+                    log_boot("5s-init: spawned 5s-net-fast.sh (trigger=%s, pid=%d)",
+                             app_ready ? "first-app-served" : "1.5s-timeout", (int)net_pid);
+                }
+            }
+        }
         if (!deferred_started && getpid() == 1 && !test_mode) {
             int app_ready = (access("/run/5s-first-app-served", F_OK) == 0);
             if (app_ready || elapsed_ms_since(&g_boot_ts) >= 5000L) {
@@ -667,7 +817,8 @@ int main(int argc, char **argv) {
                 log_boot("5s-init: starting deferred Track B (trigger=%s)",
                          app_ready ? "first-app-served" : "5s-timeout");
                 udev_pid = spawn_udev_trigger_async();
-                if (access(net_bin, X_OK) == 0) {
+                if (!net_started && access(net_bin, X_OK) == 0) {
+                    net_started = 1;
                     char *net_argv[] = {net_bin, "--boot", "--state-dir", state_arg, NULL};
                     net_pid = spawn_pinned_prio(1, 3, 10, 1, net_bin, net_argv);
                     log_boot("5s-init: spawned 5s-net-fast.sh (pid=%d)", (int)net_pid);
@@ -784,6 +935,10 @@ int main(int argc, char **argv) {
                     int rc = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
                     log_boot("5s-init: 5s-optical-init.sh exited (rc=%d)", rc);
                 }
+            } else if (exited == udev_early_pid) {
+                udev_early_pid = -1;
+            } else if (exited == readahead_pid) {
+                readahead_pid = -1;
             } else if (exited == udev_pid) {
                 udev_pid = -1;
             } else if (exited == tty2_pid) {
@@ -826,7 +981,7 @@ int main(int argc, char **argv) {
         (void)run_sync_cmd(ckpt_bin, ckpt_argv);
     }
 
-    pid_t tracked[] = {browser_pid, net_pid, zram_pid, audio_pid, optical_pid, proxy_pid, udev_pid, tty2_pid};
+    pid_t tracked[] = {browser_pid, net_pid, zram_pid, audio_pid, optical_pid, proxy_pid, udev_early_pid, readahead_pid, udev_pid, tty2_pid};
     for (size_t i = 0; i < sizeof(tracked) / sizeof(tracked[0]); i++) {
         if (tracked[i] > 0) {
             (void)kill(-tracked[i], SIGTERM);

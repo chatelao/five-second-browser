@@ -570,9 +570,12 @@ scan_and_connect_wifi() {
     return 1
   fi
 
-  # Let iwd's AutoConnect=true finish first (avoids fighting its initial scan)
+  # Let iwd's AutoConnect=true finish first (avoids fighting its initial scan),
+  # and proactively connect as soon as target_ssid appears in get-networks.
   local st_out=""
-  for _ in $(seq 1 25); do
+  local _i
+  local _early_conn_sent=0
+  for _i in $(seq 1 30); do
     st_out="$(iwctl station "$iface" show 2>&1 || true)"
     if is_wifi_associated "$iface" "$st_out"; then
       usb_log "network" "NETWORK_FOUND=yes (ssid='$target_ssid' iface='$iface' autoconnect=1)"
@@ -580,10 +583,20 @@ scan_and_connect_wifi() {
       printf '%s\n' "$st_out" >> "$LOCAL_LOG_DIR/network.log" 2>/dev/null || true
       return 0
     fi
-    sleep 0.1
+    if [[ "$_early_conn_sent" -eq 0 && $(( _i % 4 )) -eq 0 ]] && \
+       ! printf '%s\n' "$st_out" | grep -qiE 'State[[:space:]]+connecting'; then
+      local _seen=""
+      _seen="$(iwctl station "$iface" get-networks 2>/dev/null || true)"
+      if printf '%s\n' "$_seen" | grep -Fq "$target_ssid"; then
+        usb_log "network" "NETWORK_FOUND=yes (ssid='$target_ssid' iface='$iface' early_connect=1)"
+        iwctl station "$iface" connect "$target_ssid" >/dev/null 2>&1 || true
+        _early_conn_sent=1
+      fi
+    fi
+    sleep 0.15
   done
 
-  # Fallback: explicit scan + connect if AutoConnect didn't complete within 2.5s
+  # Fallback: explicit scan + connect if AutoConnect/early connect didn't complete within 4.5s
   iwctl station "$iface" scan >> "$LOCAL_LOG_DIR/network.log" 2>&1 || true
   sleep 1.0
 
@@ -751,8 +764,14 @@ try_wired_ethernet() {
     modprobe virtio_net 2>/dev/null || true
     modprobe r8169 2>/dev/null || true
   fi
+  local max_if_polls=2
+  local max_carrier_polls=5
+  if grep -qi '0x1af4' /sys/bus/pci/devices/*/vendor 2>/dev/null; then
+    max_if_polls=40
+    max_carrier_polls=25
+  fi
   local eth_if=""
-  for _ in $(seq 1 40); do
+  for _ in $(seq 1 "$max_if_polls"); do
     for p in /sys/class/net/*; do
       [[ -e "$p" ]] || continue
       local n="${p##*/}"
@@ -770,7 +789,7 @@ try_wired_ethernet() {
 
   ip link set "$eth_if" up 2>/dev/null || true
   local carrier="0"
-  for _ in $(seq 1 25); do
+  for _ in $(seq 1 "$max_carrier_polls"); do
     carrier="$(cat "/sys/class/net/${eth_if}/carrier" 2>/dev/null || echo 0)"
     [[ "$carrier" == "1" ]] && break
     sleep 0.1

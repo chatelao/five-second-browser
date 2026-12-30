@@ -73,6 +73,30 @@ XKBLAYOUT=ch
 VC_EOF
   chmod 0644 /etc/vconsole.conf
 fi
+mkdir -p /var/lib/dbus
+if [ ! -s /etc/machine-id ]; then
+  if [ -x /usr/bin/dbus-uuidgen ]; then
+    /usr/bin/dbus-uuidgen --ensure=/etc/machine-id 2>/dev/null || true
+  elif [ -r /proc/sys/kernel/random/uuid ]; then
+    tr -d '-' < /proc/sys/kernel/random/uuid > /etc/machine-id 2>/dev/null || true
+  fi
+fi
+if [ -s /etc/machine-id ] && [ ! -e /var/lib/dbus/machine-id ]; then
+  ln -sf /etc/machine-id /var/lib/dbus/machine-id
+fi
+if id -u kiosk >/dev/null 2>&1; then
+  K_UID="$(id -u kiosk)"
+  K_GID="$(id -g kiosk)"
+  mkdir -p /home/kiosk/.pki/nssdb /home/kiosk/.cache/fontconfig \
+    /var/cache/5s/chromium_cache /var/cache/5s/chromium_profile /var/cache/5s/profiles
+  chown -R "${K_UID}:${K_GID}" /home/kiosk /var/cache/5s/chromium_cache \
+    /var/cache/5s/chromium_profile /var/cache/5s/profiles || true
+  chown "${K_UID}:${K_GID}" /var/cache/5s || true
+  printf '%s:%s\n' "$K_UID" "$K_GID" > /var/cache/5s/.ownership_ok
+fi
+if command -v fc-cache >/dev/null 2>&1; then
+  fc-cache -f >/dev/null 2>&1 || true
+fi
 EOF
 chmod 0755 "$DEB_ROOT/DEBIAN/postinst"
 
@@ -99,6 +123,12 @@ cp "$ROOT_DIR/src/config/asound-5s.conf" "$DEB_ROOT/opt/5s-browser/config/asound
 mkdir -p "$DEB_ROOT/etc/chromium/policies/managed" "$DEB_ROOT/etc/udev/rules.d"
 cp "$ROOT_DIR/src/config/chromium-policy.json" "$DEB_ROOT/etc/chromium/policies/managed/5s-family.json"
 chmod 0644 "$DEB_ROOT/etc/chromium/policies/managed/5s-family.json"
+if [[ -f /usr/lib/systemd/boot/efi/systemd-bootx64.efi ]]; then
+  mkdir -p "$DEB_ROOT/opt/5s-browser/boot"
+  chmod 0755 "$DEB_ROOT/opt/5s-browser/boot"
+  cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi "$DEB_ROOT/opt/5s-browser/boot/systemd-bootx64.efi"
+  chmod 0644 "$DEB_ROOT/opt/5s-browser/boot/systemd-bootx64.efi"
+fi
 cat > "$DEB_ROOT/etc/udev/rules.d/99-5s-dri.rules" <<'EOF'
 # Ensure kiosk user (Cage + Chromium Mesa/EGL/VAAPI) always has access to DRM render nodes
 SUBSYSTEM=="drm", KERNEL=="renderD*", MODE="0666"

@@ -77,7 +77,7 @@ jobs:
             -o APT::Keep-Downloaded-Packages="true" \
             gcc make python3 lz4 dpkg shellcheck binutils curl liblzma-dev \
             debootstrap squashfs-tools grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools dosfstools debian-archive-keyring parted xz-utils e2fsprogs \
-            qemu-system-x86 ovmf linux-image-virtual cpio gzip
+            systemd-boot-efi qemu-system-x86 ovmf linux-image-virtual cpio gzip
           sudo chown -R "$(id -u):$(id -g)" ~/.cache/apt-archives
           rm -rf ~/.cache/apt-archives/partial ~/.cache/apt-archives/lock
 

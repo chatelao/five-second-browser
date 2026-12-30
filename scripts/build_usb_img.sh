@@ -274,7 +274,7 @@ EOF
 chmod +x "$STAGE_ROOTFS/etc/initramfs-tools/scripts/5snet"
 
 # Load critical USB storage/ext4/SquashFS/OverlayFS modules first; drop unused ehci_* (xHCI-only on Broadwell-U)
-for mod in xhci_pci xhci_hcd usb_storage uas sd_mod scsi_mod ext4 crc32c_generic jbd2 mbcache loop squashfs overlay lz4_decompress atkbd i8042 hid usbhid hid_generic rtsx_pci rtsx_pci_sdmmc mmc_block rc-core cec drm drm_kms_helper drm_display_helper drm_buddy ttm video i2c_algo_bit intel_gtt i915; do
+for mod in xhci_pci xhci_hcd usb_storage uas sd_mod scsi_mod ext4 crc32c_generic jbd2 mbcache loop squashfs overlay lz4_decompress atkbd i8042 psmouse hid usbhid hid_generic rtsx_pci rtsx_pci_sdmmc mmc_block rc-core cec drm drm_kms_helper drm_display_helper drm_buddy ttm video i2c_algo_bit intel_gtt i915; do
   if ! grep -qx "$mod" "$STAGE_ROOTFS/etc/initramfs-tools/modules" 2>/dev/null; then
     echo "$mod" >> "$STAGE_ROOTFS/etc/initramfs-tools/modules"
   fi
@@ -306,17 +306,17 @@ fi
 if [[ "$IMG_SIZE_MB" == "auto" ]]; then
   BOOT_MB="$(du -sm "$STAGE_ROOTFS/boot" | awk '{print $1}')"
   SQFS_MB="$(du -sm "$SQFS_FILE" | awk '{print $1}')"
-  RAW_TOTAL_MB=$(( 65 + BOOT_MB + SQFS_MB + OVERLAY_FREE_MB ))
+  RAW_TOTAL_MB=$(( 193 + BOOT_MB + SQFS_MB + OVERLAY_FREE_MB ))
   # Round up to next 16 MiB boundary
   IMG_SIZE_MB=$(( ((RAW_TOTAL_MB + 15) / 16) * 16 ))
 fi
 
-echo "5. Creating ${IMG_SIZE_MB}MB hybrid UEFI+BIOS USB/SD disk image (SquashFS + ${OVERLAY_FREE_MB}MB overlay)..."
+echo "5. Creating ${IMG_SIZE_MB}MB hybrid Direct-UEFI+BIOS USB/SD disk image (SquashFS + ${OVERLAY_FREE_MB}MB overlay)..."
 truncate -s "${IMG_SIZE_MB}M" "$IMG_RAW"
 parted -s "$IMG_RAW" mklabel msdos
-parted -s "$IMG_RAW" mkpart primary fat32 1MiB 65MiB
+parted -s "$IMG_RAW" mkpart primary fat32 1MiB 193MiB
 parted -s "$IMG_RAW" set 1 esp on
-parted -s "$IMG_RAW" mkpart primary ext4 65MiB 100%
+parted -s "$IMG_RAW" mkpart primary ext4 193MiB 100%
 parted -s "$IMG_RAW" set 2 boot on
 
 LOOP_DEV="$(losetup --find --show --partscan "$IMG_RAW")"
@@ -350,16 +350,51 @@ cat > "$MNT_DIR/boot/efi/wifi.txt" <<'EOF'
 #ENABLE_DISC=true
 EOF
 
-echo "6. Installing hybrid UEFI + Legacy BIOS GRUB2 for USB 3.0 & SD Card boot..."
+echo "6. Installing Direct UEFI (systemd-boot -> EFISTUB) + Legacy BIOS GRUB2 for USB 3.0 & SD Card boot..."
 mount --bind /dev "$STAGE_ROOTFS/dev"
 mount --bind /proc "$STAGE_ROOTFS/proc"
 mount --bind /sys "$STAGE_ROOTFS/sys"
 mount --rbind "$MNT_DIR/boot" "$STAGE_ROOTFS/boot"
 
 chroot "$STAGE_ROOTFS" grub-install --target=i386-pc --recheck --boot-directory=/boot "$LOOP_DEV"
-chroot "$STAGE_ROOTFS" grub-install --target=x86_64-efi --efi-directory=/boot/efi --boot-directory=/boot --removable --no-nvram
+chroot "$STAGE_ROOTFS" grub-install --target=x86_64-efi --efi-directory=/boot/efi --boot-directory=/boot --bootloader-id=GRUB --no-nvram || true
 chroot "$STAGE_ROOTFS" update-grub
 sed -i 's/root=[^ ]*/root=LABEL=5s-usb-root/g' "$MNT_DIR/boot/grub/grub.cfg"
+
+SDBOOT_EFI=""
+for cand in \
+  "$STAGE_ROOTFS/opt/5s-browser/boot/systemd-bootx64.efi" \
+  "$STAGE_ROOTFS/usr/lib/systemd/boot/efi/systemd-bootx64.efi" \
+  "/usr/lib/systemd/boot/efi/systemd-bootx64.efi"; do
+  if [[ -f "$cand" ]]; then
+    SDBOOT_EFI="$cand"
+    break
+  fi
+done
+if [[ -z "$SDBOOT_EFI" ]]; then
+  echo "ERROR: systemd-bootx64.efi not found; install systemd-boot-efi." >&2
+  exit 1
+fi
+
+mkdir -p "$MNT_DIR/boot/efi/EFI/BOOT" "$MNT_DIR/boot/efi/EFI/systemd" "$MNT_DIR/boot/efi/loader/entries"
+cp -f "$SDBOOT_EFI" "$MNT_DIR/boot/efi/EFI/BOOT/BOOTX64.EFI"
+cp -f "$SDBOOT_EFI" "$MNT_DIR/boot/efi/EFI/systemd/systemd-bootx64.efi"
+cp -f "$VMLINUZ_NET" "$MNT_DIR/boot/efi/vmlinuz"
+cp -f "$INITRD_NET" "$MNT_DIR/boot/efi/initrd.img"
+
+cat > "$MNT_DIR/boot/efi/loader/loader.conf" <<'EOF'
+default 5s-browser.conf
+timeout 0
+editor no
+console-mode keep
+EOF
+
+cat > "$MNT_DIR/boot/efi/loader/entries/5s-browser.conf" <<'EOF'
+title 5s-browser (USB Direct UEFI)
+linux /vmlinuz
+initrd /initrd.img
+options root=LABEL=5s-usb-root ro rootwait quiet loglevel=3 log_buf_len=4M rd.udev.log_level=3 mitigations=off intel_iommu=off initcall_blacklist=crb_acpi_driver_init usb-storage.delay_use=0 i915.fastboot=1 vt.global_cursor_default=0 libata.force=1.00:disable modprobe.blacklist=ahci,btusb,bluetooth,uvcvideo,pcspkr,hp_accel,lis3lv02d,i801_smbus,at24,intel_rapl_common,intel_rapl_msr,hp_wmi init=/opt/5s-browser/bin/5s-init
+EOF
 
 sync
 cleanup
