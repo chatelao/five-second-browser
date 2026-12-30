@@ -92,6 +92,11 @@ if [[ -n "$LIVE_DISK" && "$TARGET_DISK" == "$LIVE_DISK" ]]; then
 fi
 
 if [[ "${AUTO_CONFIRM:-0}" != "1" ]] && ! grep -qw '5s_autoinstall_yes=1' /proc/cmdline 2>/dev/null; then
+  if command -v modprobe >/dev/null 2>&1; then
+    for kmod in i8042 atkbd hid_generic usbhid; do
+      modprobe "$kmod" 2>/dev/null || true
+    done
+  fi
   if command -v chvt >/dev/null 2>&1; then
     chvt 1 2>/dev/null || true
   fi
