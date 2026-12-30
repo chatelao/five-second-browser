@@ -360,11 +360,15 @@ static pid_t spawn_ssd_readahead_async(void) {
         static const char *const files[] = {
             "/usr/bin/cage",
             "/usr/lib/x86_64-linux-gnu/dri/i965_drv_video.so",
+            "/usr/lib/x86_64-linux-gnu/dri/i965_dri.so",
             "/usr/lib/chromium/chromium",
+            "/usr/lib/chromium/libEGL.so",
+            "/usr/lib/chromium/libGLESv2.so",
             "/usr/lib/chromium/icudtl.dat",
             "/usr/lib/chromium/v8_context_snapshot.bin",
             "/usr/lib/chromium/resources.pak",
             "/usr/lib/chromium/chrome_100_percent.pak",
+            "/usr/lib/chromium/chrome_200_percent.pak",
             NULL
         };
         for (size_t i = 0; files[i] != NULL; i++) {
@@ -765,7 +769,14 @@ int main(int argc, char **argv) {
             if (readahead_pid > 0) {
                 log_boot("5s-init: spawned SSD readahead (pid=%d)", (int)readahead_pid);
             }
-            if (access(net_bin, X_OK) == 0) {
+            char wifi_cfg_path[PATH_MAX + 32];
+            char wifi_txt_path[PATH_MAX + 32];
+            snprintf(wifi_cfg_path, sizeof(wifi_cfg_path), "%.4000s/wifi_configured", state_dir);
+            snprintf(wifi_txt_path, sizeof(wifi_txt_path), "%.4000s/wifi.txt", state_dir);
+            int has_wifi_cfg = (access(wifi_cfg_path, F_OK) == 0 ||
+                                access(wifi_txt_path, F_OK) == 0 ||
+                                access("/boot/efi/wifi.txt", F_OK) == 0);
+            if (has_wifi_cfg && access(net_bin, X_OK) == 0) {
                 char *net_argv[] = {net_bin, "--boot", "--state-dir", state_arg, NULL};
                 net_pid = spawn_pinned_prio(1, 3, 10, 1, net_bin, net_argv);
                 net_started = 1;
@@ -1004,10 +1015,11 @@ int main(int argc, char **argv) {
         if (getpid() == 1 && !test_mode) {
             struct timespec now = {0, 0};
             clock_gettime(CLOCK_MONOTONIC, &now);
+            int wdt_retry_sec = ((now.tv_sec - g_boot_ts.tv_sec) < 15) ? 2 : 10;
             if (wdt_fd >= 0 && (now.tv_sec - last_wdt_ping.tv_sec) >= 10) {
                 (void)ioctl(wdt_fd, WDIOC_KEEPALIVE, 0);
                 last_wdt_ping = now;
-            } else if (wdt_fd < 0 && (now.tv_sec - last_wdt_retry.tv_sec) >= 10) {
+            } else if (wdt_fd < 0 && (now.tv_sec - last_wdt_retry.tv_sec) >= wdt_retry_sec) {
                 last_wdt_retry = now;
                 wdt_fd = open_hardware_watchdog();
                 if (wdt_fd >= 0) {

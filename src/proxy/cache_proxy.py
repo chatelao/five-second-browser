@@ -1676,13 +1676,17 @@ def collect_boot_timing(state: ProxyState) -> dict:
     largest_crit_gap: dict | None = None
     total_to_app_s: float | None = None
     total_to_online_s: float | None = None
+    first_app_seen = False
 
     for item in ordered:
         delta = max(0.0, item["t_s"] - prev_t)
         item["delta_s"] = round(delta, 3)
         prev_t = item["t_s"]
 
-        if item["phase"] in ("kernel", "init", "ui"):
+        is_post_interactive = (
+            first_app_seen and item["key"] == "app_page_loaded"
+        )
+        if item["phase"] in ("kernel", "init", "ui") and not is_post_interactive:
             crit_delta = max(0.0, item["t_s"] - prev_crit_t)
             item["crit_delta_s"] = round(crit_delta, 3)
             if largest_crit_gap is None or crit_delta > largest_crit_gap["delta_s"]:
@@ -1698,6 +1702,7 @@ def collect_boot_timing(state: ProxyState) -> dict:
 
         if item["key"] == "first_app_served":
             total_to_app_s = item["t_s"]
+            first_app_seen = True
         elif item["key"] == "net_online":
             total_to_online_s = item["t_s"]
 

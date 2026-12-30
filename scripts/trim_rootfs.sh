@@ -90,8 +90,10 @@ trim_rootfs() {
       "$rootfs/lib/firmware/mrvl" \
       "$rootfs/lib/firmware/qca" \
       "$rootfs/lib/firmware/ti-connectivity" \
-      "$rootfs/lib/firmware/cypress" \
-      "$rootfs/lib/firmware/intel/ibt"* 2>/dev/null || true
+      "$rootfs/lib/firmware/cypress" 2>/dev/null || true
+    if [[ -d "$rootfs/lib/firmware/intel" ]]; then
+      find "$rootfs/lib/firmware/intel" -maxdepth 1 -name 'ibt*' ! -name 'ibt-hw-37.8*' -delete 2>/dev/null || true
+    fi
   fi
 
   echo "   [trim] Pruning unused kernel modules (keeping Broadwell-U, AC-3165, USB3/SD/SATA/Optical/Audio, QEMU)..."

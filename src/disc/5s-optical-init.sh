@@ -28,12 +28,34 @@ else
   usb_log() { :; }
 fi
 
+# Check features.json early before sleeping
+if [[ -f "$STATE_DIR/features.json" ]] && grep -q '"disc"[[:space:]]*:[[:space:]]*false' "$STATE_DIR/features.json" 2>/dev/null; then
+  usb_log "optical" "disc feature disabled in features.json; skipping ahci/sr_mod"
+  exit 0
+fi
+
+# On internal SATA SSD, ahci is already loaded from t=0; if no optical drive (SCSI type 5)
+# is present at all, skip the 15s delay and 4s polling so late Bluetooth init isn't delayed.
+if [[ -d /sys/module/ahci && ! -e "$OPTICAL_DEV" ]]; then
+  _has_atapi=0
+  for _tfile in /sys/class/scsi_device/*/device/type; do
+    if [[ -r "$_tfile" ]] && [[ "$(cat "$_tfile" 2>/dev/null || echo "")" == "5" ]]; then
+      _has_atapi=1
+      break
+    fi
+  done
+  if [[ "$_has_atapi" -eq 0 ]]; then
+    usb_log "optical" "ahci already loaded and no ATAPI/optical device detected; skipping wait"
+    exit 0
+  fi
+fi
+
 usb_log "optical" "starting optical init (sleep 15s so Track A & Wi-Fi/DHCP finish cleanly)"
 
 # Give Track A (Cage + Chromium) and Wi-Fi/DHCP a clean 15s head start before probing AHCI/SATA
 sleep 15
 
-# Check features.json after delay so 5s-net-fast.sh has imported wifi.txt
+# Re-check features.json after delay in case 5s-net-fast.sh just imported wifi.txt
 if [[ -f "$STATE_DIR/features.json" ]] && grep -q '"disc"[[:space:]]*:[[:space:]]*false' "$STATE_DIR/features.json" 2>/dev/null; then
   usb_log "optical" "disc feature disabled in features.json; skipping ahci/sr_mod"
   exit 0

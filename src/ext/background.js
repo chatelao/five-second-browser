@@ -150,7 +150,9 @@ async function pollProxyOnline() {
           if (tabIds[startKey] !== null) {
             try {
               const sTab = await chrome.tabs.get(tabIds[startKey]);
-              if (sTab && sTab.url && sTab.url.startsWith(PROXY_BASE)) {
+              const pendingUrl = (sTab && (sTab.pendingUrl || "")) || "";
+              const curUrl = (sTab && (sTab.url || "")) || "";
+              if (sTab && curUrl.startsWith(PROXY_BASE) && pendingUrl !== startUrl) {
                 await chrome.tabs.update(sTab.id, { url: startUrl });
               }
             } catch (_) {}

@@ -323,6 +323,8 @@ def main() -> None:
                     "5s_init_mounts_ms=194\n"
                     "cage_launch_wayland-vaapi_uptime=2.65\n"
                     "first_app_served_uptime=14.76\n"
+                    "ext_worker_ready_uptime=15.40\n"
+                    "app_page_loaded_uptime=45.00\n"
                     "--- kernel dmesg gaps >= 0.20s (first 20s) ---\n"
                 )
             with open(os.path.join(logs_dir, "init.log"), "w", encoding="utf-8") as inf:

@@ -161,6 +161,8 @@ cat > "$ROOTFS/etc/iwd/main.conf" <<'EOF'
 EnableNetworkConfiguration=true
 [Network]
 EnableIPv6=false
+[Scan]
+DisablePeriodicScan=true
 EOF
 
 mkdir -p "$ROOTFS/etc/default/grub.d"

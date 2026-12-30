@@ -258,14 +258,22 @@ if [[ -f "$MOUNT_TARGET/usr/share/initramfs-tools/scripts/init-top/udev" ]]; the
      "$MOUNT_TARGET/etc/initramfs-tools/scripts/init-top/udev"
   sed -i 's/udevadm settle/udevadm settle --timeout=1/g' \
      "$MOUNT_TARGET/etc/initramfs-tools/scripts/init-top/udev"
-  sed -i 's/udevadm trigger --type=devices --action=add/udevadm trigger --type=devices --action=add --subsystem-match=pci --subsystem-match=usb --subsystem-match=scsi --subsystem-match=block --subsystem-match=drm --subsystem-match=input/g' \
+  sed -i 's/udevadm trigger --type=devices --action=add/udevadm trigger --type=devices --action=add --subsystem-match=pci --subsystem-match=scsi --subsystem-match=block --subsystem-match=drm/g' \
      "$MOUNT_TARGET/etc/initramfs-tools/scripts/init-top/udev"
   chmod +x "$MOUNT_TARGET/etc/initramfs-tools/scripts/init-top/udev"
 fi
 : > "$MOUNT_TARGET/etc/initramfs-tools/modules"
-for mod in ahci libahci libata sd_mod scsi_mod ext4 crc32c_generic jbd2 mbcache atkbd i8042 psmouse hid usbhid hid_generic xhci_pci xhci_hcd i915; do
+# Keep only what is needed to mount the internal SATA SSD and bring up i915 + PS/2 keyboard;
+# psmouse, xhci_hcd, and usbhid are loaded asynchronously by 5s-init after pivot_root.
+for mod in ahci libahci libata sd_mod scsi_mod ext4 crc32c_generic jbd2 mbcache atkbd i8042 i915; do
   echo "$mod" >> "$MOUNT_TARGET/etc/initramfs-tools/modules"
 done
+mkdir -p "$MOUNT_TARGET/etc/default"
+if [[ ! -f "$MOUNT_TARGET/etc/default/intel-microcode" ]]; then
+  cat > "$MOUNT_TARGET/etc/default/intel-microcode" <<'EOF'
+IUCODE_TOOL_INITRAMFS=yes
+EOF
+fi
 chroot "$MOUNT_TARGET" update-initramfs -u || true
 
 chroot "$MOUNT_TARGET" grub-install --target=i386-pc --recheck "$TARGET_DISK" || true

@@ -142,7 +142,15 @@ merge_hosts_cache() {
     fi
     {
       echo "# BEGIN 5S-CACHE"
-      cat "$hosts_cache"
+      awk '
+        NR==FNR {
+          if ($0 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/) {
+            for (i=2; i<=NF; i++) seen[$i]=1
+          }
+          next
+        }
+        NF>=2 && !seen[$2] { print }
+      ' "$tmp_hosts" "$hosts_cache"
       echo "# END 5S-CACHE"
     } >> "$tmp_hosts"
     chmod 0644 "$tmp_hosts"
@@ -504,12 +512,16 @@ ensure_iwd_running() {
       fi
     fi
     mkdir -p /var/lib/iwd /etc/iwd
-    if [[ ! -f /etc/iwd/main.conf ]] || ! grep -q 'EnableNetworkConfiguration=true' /etc/iwd/main.conf 2>/dev/null; then
+    if [[ ! -f /etc/iwd/main.conf ]] || \
+       ! grep -q 'EnableNetworkConfiguration=true' /etc/iwd/main.conf 2>/dev/null || \
+       ! grep -q 'DisablePeriodicScan=true' /etc/iwd/main.conf 2>/dev/null; then
       cat > /etc/iwd/main.conf <<'EOF'
 [General]
 EnableNetworkConfiguration=true
 [Network]
 EnableIPv6=false
+[Scan]
+DisablePeriodicScan=true
 EOF
     fi
     # Supervise iwd with bounded restarts to recover from transient libell segfaults (Debian 12)
@@ -566,6 +578,10 @@ is_wifi_associated() {
   return 1
 }
 
+strip_ansi() {
+  sed -r 's/\x1B\[[0-9;]*[[:alpha:]]//g'
+}
+
 scan_and_connect_wifi() {
   local iface="$1"
   local target_ssid="$2"
@@ -590,7 +606,7 @@ scan_and_connect_wifi() {
     if is_wifi_associated "$iface" "$st_out"; then
       usb_log "network" "NETWORK_FOUND=yes (ssid='$target_ssid' iface='$iface' autoconnect=1)"
       usb_log "network" "WIFI_ASSOCIATED=yes (ssid='$target_ssid' iface='$iface')"
-      printf '%s\n' "$st_out" >> "$LOCAL_LOG_DIR/network.log" 2>/dev/null || true
+      printf '%s\n' "$st_out" | strip_ansi >> "$LOCAL_LOG_DIR/network.log" 2>/dev/null || true
       return 0
     fi
     if [[ "$_early_conn_sent" -eq 0 && $(( _i % 4 )) -eq 0 ]] && \
@@ -607,13 +623,13 @@ scan_and_connect_wifi() {
   done
 
   # Fallback: explicit scan + connect if AutoConnect/early connect didn't complete within 4.5s
-  iwctl station "$iface" scan >> "$LOCAL_LOG_DIR/network.log" 2>&1 || true
+  iwctl station "$iface" scan 2>&1 | strip_ansi >> "$LOCAL_LOG_DIR/network.log" || true
   sleep 1.0
 
   local networks_out=""
   networks_out="$(iwctl station "$iface" get-networks 2>&1 || true)"
   usb_log "network" "scan results on $iface:"
-  printf '%s\n' "$networks_out" >> "$LOCAL_LOG_DIR/network.log" 2>/dev/null || true
+  printf '%s\n' "$networks_out" | strip_ansi >> "$LOCAL_LOG_DIR/network.log" 2>/dev/null || true
 
   if printf '%s\n' "$networks_out" | grep -Fq "$target_ssid"; then
     usb_log "network" "NETWORK_FOUND=yes (ssid='$target_ssid' iface='$iface')"
@@ -639,12 +655,12 @@ scan_and_connect_wifi() {
 
   if [[ "$assoc_ok" -eq 1 ]]; then
     usb_log "network" "WIFI_ASSOCIATED=yes (ssid='$target_ssid' iface='$iface')"
-    printf '%s\n' "$st_out" >> "$LOCAL_LOG_DIR/network.log" 2>/dev/null || true
+    printf '%s\n' "$st_out" | strip_ansi >> "$LOCAL_LOG_DIR/network.log" 2>/dev/null || true
     return 0
   fi
 
   usb_log "network" "WIFI_ASSOCIATED=no (ssid='$target_ssid' iface='$iface')"
-  printf '%s\n' "$st_out" >> "$LOCAL_LOG_DIR/network.log" 2>/dev/null || true
+  printf '%s\n' "$st_out" | strip_ansi >> "$LOCAL_LOG_DIR/network.log" 2>/dev/null || true
   return 1
 }
 
