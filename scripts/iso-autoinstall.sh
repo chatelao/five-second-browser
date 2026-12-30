@@ -92,6 +92,9 @@ if [[ -n "$LIVE_DISK" && "$TARGET_DISK" == "$LIVE_DISK" ]]; then
 fi
 
 if [[ "${AUTO_CONFIRM:-0}" != "1" ]] && ! grep -qw '5s_autoinstall_yes=1' /proc/cmdline 2>/dev/null; then
+  if command -v chvt >/dev/null 2>&1; then
+    chvt 1 2>/dev/null || true
+  fi
   TARGET_INFO="$(lsblk -dno SIZE,MODEL "$TARGET_DISK" 2>/dev/null | xargs || echo "unknown size")"
   echo ""
   echo "============================================================"
@@ -103,8 +106,9 @@ if [[ "${AUTO_CONFIRM:-0}" != "1" ]] && ! grep -qw '5s_autoinstall_yes=1' /proc/
   if ! IFS= read -r CONFIRM; then
     CONFIRM=""
   fi
+  echo ""
+  echo "Confirmation input received: '${CONFIRM}'"
   if [[ "$CONFIRM" != "yes" ]]; then
-    echo ""
     echo "Installation aborted. No disks were modified."
     echo "Dropping to recovery shell..."
     exec /bin/bash

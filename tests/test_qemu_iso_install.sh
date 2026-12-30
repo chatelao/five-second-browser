@@ -130,10 +130,12 @@ INSTALL_FATAL_RE="ERROR: 5s-browser installer failed|Kernel panic|Invalid opcode
 INSTALL_DEADLINE=$((SECONDS + INSTALL_TIMEOUT_SEC))
 while kill -0 "$QEMU_PID" 2>/dev/null; do
   if [[ "$SENT_CONFIRM_YES" == "0" && -S "$INSTALL_QEMU_MON" ]] && grep -q "Type 'yes' to erase" "$INSTALL_SERIAL" 2>/dev/null; then
+    sleep 2
     echo "[iso-e2e] Installer confirmation prompt detected; typing 'yes'..."
     for _k in y e s ret; do
-      python3 "$ROOT_DIR/tests/verify_qemu_screen.py" --monitor "$INSTALL_QEMU_MON" --sendkey "$_k" >/dev/null 2>&1 || true
-      sleep 0.15
+      KEY_RES="$(python3 "$ROOT_DIR/tests/verify_qemu_screen.py" --monitor "$INSTALL_QEMU_MON" --sendkey "$_k" 2>&1 || true)"
+      echo "[iso-e2e]   sendkey ${_k}: [${KEY_RES}]"
+      sleep 0.25
     done
     SENT_CONFIRM_YES=1
   fi
