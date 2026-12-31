@@ -395,6 +395,27 @@ def main() -> None:
                     cp_mod._collect_usb_partitions(d, d["tran"], d["rm"], d["hotplug"], d.get("model", ""), found_usb)
             assert [u["path"] for u in found_usb] == ["/dev/sdc1"], found_usb
 
+            snap_tmp = tempfile.mkdtemp()
+            old_mock = os.environ.get("MOCK_MODE")
+            try:
+                os.environ["MOCK_MODE"] = "0"
+                snap_state = cp_mod.ProxyState(snap_tmp, False, "")
+                cp_mod.refresh_local_logs(snap_state)
+                bios_log_path = os.path.join(snap_state.logs_dir, "bios-uefi.log")
+                assert os.path.isfile(bios_log_path), "bios-uefi.log not created"
+                with open(bios_log_path, "r", encoding="utf-8") as bf:
+                    bios_txt = bf.read()
+                assert "=== 5s-browser BIOS / UEFI snapshot" in bios_txt
+                assert "--- DMI / SMBIOS ---" in bios_txt
+                assert "--- UEFI Firmware ---" in bios_txt
+                assert "efi_present:" in bios_txt
+            finally:
+                if old_mock is None:
+                    os.environ.pop("MOCK_MODE", None)
+                else:
+                    os.environ["MOCK_MODE"] = old_mock
+                shutil.rmtree(snap_tmp, ignore_errors=True)
+
             with urllib.request.urlopen(f"http://127.0.0.1:{proxy_port}/__5s__/diagnostics") as djson_resp:
                 djson = json.loads(djson_resp.read().decode("utf-8"))
                 assert djson_resp.getcode() == 200
@@ -442,9 +463,12 @@ def main() -> None:
                 assert st_data.get("features", {}).get("discover") is True, st_data
             with urllib.request.urlopen(f"http://127.0.0.1:{proxy_port}/app?tab=discover") as resp:
                 discov_html = resp.read().decode("utf-8")
-                assert 'id="tab-btn-discover"' in discov_html and "<kbd>F6</kbd>" in discov_html
+                assert 'id="tab-btn-discover"' in discov_html and "Jukebox" in discov_html and "<kbd>F6</kbd>" in discov_html
                 assert 'id="pane-discover" class="pane active"' in discov_html
                 assert "http://debian.local:8095/#/discover" in discov_html
+            with urllib.request.urlopen(f"http://127.0.0.1:{proxy_port}/app?tab=jukebox") as resp:
+                jb_html = resp.read().decode("utf-8")
+                assert 'id="pane-discover" class="pane active"' in jb_html
 
             try:
                 urllib.request.urlopen(

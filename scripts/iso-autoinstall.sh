@@ -258,7 +258,7 @@ if [[ -f "$MOUNT_TARGET/usr/share/initramfs-tools/scripts/init-top/udev" ]]; the
      "$MOUNT_TARGET/etc/initramfs-tools/scripts/init-top/udev"
   sed -i 's/udevadm settle/udevadm settle --timeout=1/g' \
      "$MOUNT_TARGET/etc/initramfs-tools/scripts/init-top/udev"
-  sed -i 's/udevadm trigger --type=devices --action=add/udevadm trigger --type=devices --action=add --subsystem-match=pci --subsystem-match=scsi --subsystem-match=block --subsystem-match=drm/g' \
+  sed -i 's/udevadm trigger --type=devices --action=add/udevadm trigger --type=devices --action=add --subsystem-match=pci --subsystem-match=scsi --subsystem-match=block/g' \
      "$MOUNT_TARGET/etc/initramfs-tools/scripts/init-top/udev"
   chmod +x "$MOUNT_TARGET/etc/initramfs-tools/scripts/init-top/udev"
 fi

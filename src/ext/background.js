@@ -70,6 +70,8 @@ async function ensureTab(name, url, activate) {
 async function switchTo(name) {
   if (name === "jellyfin") {
     name = "media";
+  } else if (name === "jukebox") {
+    name = "discover";
   }
   if (name in enabledFeatures && !enabledFeatures[name]) {
     return;
@@ -192,6 +194,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   if (msg.type === "get_status") {
     sendResponse({ status: latestStatus });
+    return false;
+  }
+  if (msg.type === "app_log" && msg.message) {
+    appLog(msg.level || "info", msg.message, msg.extra || {});
     return false;
   }
   if (msg.type === "proxy_get" && msg.path) {

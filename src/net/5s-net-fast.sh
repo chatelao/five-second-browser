@@ -121,6 +121,15 @@ EOF
     fi
   done
   mv "$NET_DIR/hosts.cache.tmp" "$NET_DIR/hosts.cache"
+
+  # Only disconnect on actual shutdown/reboot (never when do_shutdown is called from do_connect to save lease/hosts)
+  if [[ "$ACTION" == "shutdown" && "$MOCK_MODE" != "1" ]] && command -v iwctl >/dev/null 2>&1; then
+    if command -v timeout >/dev/null 2>&1; then
+      timeout 2 iwctl station "$iface" disconnect >/dev/null 2>&1 || true
+    else
+      iwctl station "$iface" disconnect >/dev/null 2>&1 || true
+    fi
+  fi
 }
 
 merge_hosts_cache() {
@@ -220,7 +229,7 @@ import_external_wifi_config() {
   done
 
   local efi_mounted_by_us=0
-  if [[ "$MOCK_MODE" != "1" && -z "$wifi_file" ]]; then
+  if [[ "$MOCK_MODE" != "1" && -z "$wifi_file" && ! -f "$STATE_DIR/wifi_configured" ]]; then
     local efi_dev=""
     local lbl
     for lbl in 5S-IPXE-EFI 5S-USB-EFI 5S-EFI; do
@@ -295,9 +304,9 @@ PYEOF
       local parsed
       parsed="$(parse_bool "${BASH_REMATCH[2]}")"
       [[ -n "$parsed" ]] && enable_media="$parsed"
-    elif [[ "$line" =~ ^[[:space:]]*ENABLE_DISCOVER=(.*)$ ]]; then
+    elif [[ "$line" =~ ^[[:space:]]*(ENABLE_DISCOVER|ENABLE_JUKEBOX)=(.*)$ ]]; then
       local parsed
-      parsed="$(parse_bool "${BASH_REMATCH[1]}")"
+      parsed="$(parse_bool "${BASH_REMATCH[2]}")"
       [[ -n "$parsed" ]] && enable_discover="$parsed"
     elif [[ "$line" =~ ^[[:space:]]*ENABLE_GMAIL=(.*)$ ]]; then
       local parsed

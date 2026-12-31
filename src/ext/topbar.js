@@ -30,6 +30,12 @@
     }
   }
 
+  function extLog(level, message, extra) {
+    try {
+      chrome.runtime.sendMessage({ type: "app_log", level: level || "info", message: message, extra: extra || {} });
+    } catch (_) {}
+  }
+
   let toggleFamilyOverlay = function () {};
 
   window.addEventListener("keydown", function (e) {
@@ -84,6 +90,7 @@
 
   const host = window.location.hostname;
   const isYouTube = host.indexOf("youtube.com") !== -1;
+  const isYouTubeTv = isYouTube && window.location.pathname.indexOf("/tv") === 0;
   const isGmail = host.indexOf("mail.google.com") !== -1;
   const isDiscover = host.indexOf("debian.local") !== -1 && window.location.port === "8095";
   const isMedia = host.indexOf("debian.local") !== -1 && window.location.port !== "8095";
@@ -95,7 +102,9 @@
     style.id = "fs-5s-offset-style";
 
     let siteCss = "";
-    if (isYouTube) {
+    if (isYouTubeTv) {
+      siteCss = "body { padding-top: var(--fs-5s-bar-h) !important; box-sizing: border-box !important; }";
+    } else if (isYouTube) {
       siteCss = [
         "ytd-masthead, #masthead-container.ytd-app, ytd-masthead#masthead { top: var(--fs-5s-bar-h) !important; }",
         "#frosted-glass, #frosted-glass.with-chipbar { top: var(--fs-5s-bar-h) !important; }",
@@ -141,7 +150,7 @@
     youtube: '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M5.5 3.8v8.4L12.5 8l-7-4.2z"/></svg>',
     disc: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="1.8"/></svg>',
     media: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="9" rx="1.5"/><path d="M6 14h4"/><path d="M8 12v2"/></svg>',
-    discover: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><polygon points="10.8 5.2 9.1 9.1 5.2 10.8 6.9 6.9 10.8 5.2"/></svg>',
+    discover: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 12V4l7-1.5V10.5"/><circle cx="4.5" cy="12" r="1.5"/><circle cx="11.5" cy="10.5" r="1.5"/></svg>',
     wifi: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.2 6.2a8.5 8.5 0 0 1 11.6 0"/><path d="M4.6 8.9a5.2 5.2 0 0 1 6.8 0"/><circle cx="8" cy="12" r="1" fill="currentColor" stroke="none"/></svg>'
   };
 
@@ -181,6 +190,8 @@
       ".clock { color: #e2e8f0; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }",
       ".diag-btn { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.1); background: transparent; color: #94a3b8; font-family: inherit; font-size: 11px; cursor: pointer; transition: background 0.15s ease, color 0.15s ease; }",
       ".diag-btn:hover { background: rgba(255, 255, 255, 0.08); color: #e2e8f0; }",
+      ".qr-btn { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 9px; border-radius: 5px; border: 1px solid rgba(239, 68, 68, 0.45); background: rgba(239, 68, 68, 0.16); color: #fecaca; font-family: inherit; font-size: 11px; font-weight: 600; cursor: pointer; transition: background 0.15s ease; }",
+      ".qr-btn:hover { background: rgba(239, 68, 68, 0.3); color: #ffffff; }",
       ".pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 500; color: #4ade80; padding: 2px 8px; border-radius: 999px; background: rgba(74, 222, 128, 0.1); border: 1px solid rgba(74, 222, 128, 0.2); white-space: nowrap; }",
       ".pill.offline { color: #f87171; background: rgba(248, 113, 113, 0.1); border-color: rgba(248, 113, 113, 0.2); }",
       ".dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }"
@@ -202,7 +213,7 @@
     const left = document.createElement("div");
     left.className = "tabs";
     const btnMedia = mkBtn("fs-5s-media", ICONS.media, "Jellyfin", "F1", "media");
-    const btnDiscover = mkBtn("fs-5s-discover", ICONS.discover, "Discover", "F6", "discover");
+    const btnDiscover = mkBtn("fs-5s-discover", ICONS.discover, "Jukebox", "F6", "discover");
     btnDiscover.style.display = "none";
     const btnGmail = mkBtn("fs-5s-gmail", ICONS.gmail, "Gmail", "F2", "gmail");
     const btnYt = mkBtn("fs-5s-yt", ICONS.youtube, "YouTube", "F3", "youtube");
@@ -267,12 +278,78 @@
     pill.innerHTML = '<span class="dot"></span><span id="fs-5s-pill-text">Live</span>';
     const pillTextEl = pill.querySelector("#fs-5s-pill-text");
 
+    let ytQrCard = null;
+    if (isYouTube) {
+      const ytModeBtn = document.createElement("button");
+      ytModeBtn.id = "fs-5s-yt-qr-btn";
+      ytModeBtn.type = "button";
+      ytModeBtn.className = "qr-btn";
+      if (isYouTubeTv) {
+        ytModeBtn.textContent = "Desktop YouTube";
+        ytModeBtn.title = "Switch back to Desktop YouTube";
+        ytModeBtn.addEventListener("click", function () {
+          extLog("info", "YouTube: switching from TV mode to Desktop");
+          window.location.href = "https://www.youtube.com/?app=desktop";
+        });
+      } else {
+        ytModeBtn.textContent = "Phone / QR Login";
+        ytModeBtn.title = "Connect YouTube with Phone / QR-Code (YouTube TV mode)";
+        ytModeBtn.addEventListener("click", function () {
+          if (ytQrCard) {
+            ytQrCard.style.display = ytQrCard.style.display === "none" ? "block" : "none";
+          } else {
+            window.location.href = "https://www.youtube.com/tv";
+          }
+        });
+      }
+      right.appendChild(ytModeBtn);
+    }
+
     right.appendChild(profBtn);
     right.appendChild(batEl);
     right.appendChild(wifiEl);
     right.appendChild(clockEl);
     right.appendChild(diagBtn);
     right.appendChild(pill);
+
+    if (isYouTube && !isYouTubeTv) {
+      ytQrCard = document.createElement("div");
+      ytQrCard.id = "fs-5s-yt-qr-card";
+      ytQrCard.style.cssText = [
+        "position:fixed", "top:" + (BAR_HEIGHT + 12) + "px", "right:14px", "width:340px",
+        "background:#0f172a", "color:#f1f5f9", "border:1px solid rgba(239,68,68,0.45)",
+        "border-radius:12px", "padding:14px 16px", "box-shadow:0 16px 36px rgba(0,0,0,0.7)",
+        "z-index:2147483647", "font:13px/1.45 system-ui,-apple-system,sans-serif", "display:none"
+      ].join(";");
+      ytQrCard.innerHTML = [
+        "<div style='display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;'>",
+        "<b style='font-size:14px;color:#fff;'>Connect YouTube via Phone / QR-Code</b>",
+        "<button id='fs-5s-yt-qr-close' type='button' style='background:none;border:none;color:#94a3b8;cursor:pointer;font-size:15px;padding:0 2px;'>\u2715</button>",
+        "</div>",
+        "<div style='color:#cbd5e1;font-size:12px;margin-bottom:12px;'>Sign in with a QR-Code / 8-digit code (<b>yt.be/activate</b>) or cast directly from your phone using YouTube TV mode.</div>",
+        "<div style='display:flex;flex-direction:column;gap:8px;'>",
+        "<button id='fs-5s-yt-open-tv' type='button' style='padding:9px 12px;border:none;border-radius:7px;background:#dc2626;color:#fff;font-weight:600;font-size:13px;cursor:pointer;'>Open QR-Code / Phone Connect</button>",
+        "<div style='display:flex;gap:8px;'>",
+        "<button id='fs-5s-yt-std-login' type='button' style='flex:1;padding:7px 10px;border:1px solid #334155;border-radius:7px;background:#1e293b;color:#e2e8f0;font-size:12px;cursor:pointer;'>Google Sign-In</button>",
+        "<button id='fs-5s-yt-dismiss' type='button' style='padding:7px 10px;border:1px solid #334155;border-radius:7px;background:transparent;color:#94a3b8;font-size:12px;cursor:pointer;'>Later</button>",
+        "</div></div>"
+      ].join("");
+
+      function dismissYtCard() {
+        ytQrCard.style.display = "none";
+        try { sessionStorage.setItem("fs5s_yt_qr_dismissed", "1"); } catch (_) {}
+      }
+      ytQrCard.querySelector("#fs-5s-yt-qr-close").addEventListener("click", dismissYtCard);
+      ytQrCard.querySelector("#fs-5s-yt-dismiss").addEventListener("click", dismissYtCard);
+      ytQrCard.querySelector("#fs-5s-yt-open-tv").addEventListener("click", function () {
+        extLog("info", "YouTube: opening TV mode for QR-code / phone pairing");
+        window.location.href = "https://www.youtube.com/tv";
+      });
+      ytQrCard.querySelector("#fs-5s-yt-std-login").addEventListener("click", function () {
+        extLog("info", "YouTube: opening standard Google Sign-In");
+        window.location.href = "https://accounts.google.com/ServiceLogin?service=youtube&continue=" + encodeURIComponent("https://www.youtube.com/");
+      });
+    }
 
     const overlay = document.createElement("div");
     overlay.id = "fs-5s-overlay";
@@ -388,8 +465,40 @@
     shadow.appendChild(style);
     shadow.appendChild(bar);
     shadow.appendChild(overlay);
+    if (ytQrCard) {
+      shadow.appendChild(ytQrCard);
+    }
     document.documentElement.appendChild(hostEl);
     syncFullscreenState();
+
+    if (ytQrCard) {
+      let ytDismissed = false;
+      try { ytDismissed = sessionStorage.getItem("fs5s_yt_qr_dismissed") === "1"; } catch (_) {}
+      if (!ytDismissed) {
+        let ytChecks = 0;
+        const ytTimer = setInterval(function () {
+          ytChecks += 1;
+          const signedIn = !!document.querySelector("button#avatar-btn, #avatar-btn, ytd-topbar-menu-button-renderer img#img[alt]");
+          if (signedIn) {
+            ytQrCard.style.display = "none";
+            clearInterval(ytTimer);
+            return;
+          }
+          const signInBtn = document.querySelector(
+            "ytd-masthead a[href*='accounts.google.com/ServiceLogin'], #buttons a[href*='ServiceLogin'], ytd-button-renderer a[href*='ServiceLogin']"
+          );
+          if (signInBtn || ytChecks >= 6) {
+            ytQrCard.style.display = "block";
+            extLog("info", "YouTube: showing Phone / QR-Code connect prompt on startup");
+            clearInterval(ytTimer);
+            return;
+          }
+          if (ytChecks >= 24) {
+            clearInterval(ytTimer);
+          }
+        }, 500);
+      }
+    }
 
     function updateClock() {
       try {
@@ -451,9 +560,96 @@
     setInterval(refreshStatus, 3000);
   }
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", mountBar, { once: true });
-  } else {
+  function initJellyfinGuestAutoLogin() {
+    if (!isMedia) return;
+    let alreadyTried = false;
+    try { alreadyTried = sessionStorage.getItem("fs5s_jf_guest_done") === "1"; } catch (_) {}
+    if (alreadyTried) return;
+
+    function markDone() {
+      try { sessionStorage.setItem("fs5s_jf_guest_done", "1"); } catch (_) {}
+    }
+
+    function isVisible(el) {
+      if (!el) return false;
+      if (el.closest && el.closest(".hide")) return false;
+      const st = window.getComputedStyle(el);
+      return st && st.display !== "none" && st.visibility !== "hidden" && el.offsetParent !== null;
+    }
+
+    let guestCardClicked = false;
+    let attempts = 0;
+    const timer = setInterval(function () {
+      attempts += 1;
+      const hash = (window.location.hash || "").toLowerCase();
+      const onLogin = hash.indexOf("login") !== -1;
+
+      // If Jellyfin has already landed on home/library (not login) after a few ticks, stop.
+      if (!onLogin && attempts >= 8 && !document.querySelector(".visualLoginForm, .manualLoginForm, #txtManualName")) {
+        markDone();
+        clearInterval(timer);
+        return;
+      }
+
+      // 1. Visual user list: click the "Guest" user card if visible
+      if (!guestCardClicked) {
+        const cards = document.querySelectorAll(".visualLoginForm .card, #divUsers .card, .card[data-username]");
+        for (let i = 0; i < cards.length; i++) {
+          const card = cards[i];
+          if (!isVisible(card)) continue;
+          const uname = (card.getAttribute("data-username") || "").trim().toLowerCase();
+          const labelEl = card.querySelector(".cardText, .cardTextCentered, button, a");
+          const label = ((labelEl && labelEl.textContent) || card.textContent || "").trim().toLowerCase();
+          if (uname === "guest" || label === "guest") {
+            guestCardClicked = true;
+            const clickTarget = card.querySelector("button.cardContent, .cardImageContainer, .cardBox, button, a") || card;
+            extLog("info", "Jellyfin auto-login: clicking Guest profile card");
+            clickTarget.click();
+            return;
+          }
+        }
+      }
+
+      // 2. Manual login form: fill "Guest" with empty password and submit once
+      const nameInput = document.querySelector("#txtManualName");
+      const passInput = document.querySelector("#txtManualPassword");
+      if (nameInput && isVisible(nameInput)) {
+        const form = nameInput.closest("form") || document.querySelector("form.manualLoginForm");
+        const submitBtn = form
+          ? form.querySelector("button[type='submit'], .button-submit, button.raised.submit")
+          : document.querySelector("button[type='submit'], .button-submit");
+        if (submitBtn && isVisible(submitBtn)) {
+          nameInput.value = "Guest";
+          nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+          nameInput.dispatchEvent(new Event("change", { bubbles: true }));
+          if (passInput) {
+            passInput.value = "";
+            passInput.dispatchEvent(new Event("input", { bubbles: true }));
+            passInput.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+          markDone();
+          clearInterval(timer);
+          extLog("info", "Jellyfin auto-login: submitting Guest credentials");
+          submitBtn.click();
+          return;
+        }
+      }
+
+      if (attempts >= 45) {
+        if (guestCardClicked) markDone();
+        clearInterval(timer);
+      }
+    }, 350);
+  }
+
+  function startContentHooks() {
     mountBar();
+    initJellyfinGuestAutoLogin();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", startContentHooks, { once: true });
+  } else {
+    startContentHooks();
   }
 })();

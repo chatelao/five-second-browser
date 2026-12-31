@@ -212,7 +212,7 @@ class ProxyState:
                                 continue
                             if k in ("ENABLE_MEDIA", "ENABLE_JELLYFIN"):
                                 features["media"] = parsed
-                            elif k == "ENABLE_DISCOVER":
+                            elif k in ("ENABLE_DISCOVER", "ENABLE_JUKEBOX"):
                                 features["discover"] = parsed
                             elif k == "ENABLE_GMAIL":
                                 features["gmail"] = parsed
@@ -252,6 +252,7 @@ class ProxyState:
                 "ENABLE_MEDIA": "media",
                 "ENABLE_JELLYFIN": "media",
                 "ENABLE_DISCOVER": "discover",
+                "ENABLE_JUKEBOX": "discover",
                 "ENABLE_GMAIL": "gmail",
                 "ENABLE_YOUTUBE": "youtube",
                 "ENABLE_DISC": "disc",
@@ -1284,6 +1285,8 @@ def render_app_html(state: ProxyState, requested_tab: str = "") -> bytes:
     enabled_tabs = [t for t in ("media", "discover", "gmail", "youtube", "disc") if features[t]]
     if requested_tab == "jellyfin":
         requested_tab = "media"
+    elif requested_tab == "jukebox":
+        requested_tab = "discover"
     if requested_tab in enabled_tabs:
         active_tab = requested_tab
     elif enabled_tabs:
@@ -1306,7 +1309,7 @@ def render_app_html(state: ProxyState, requested_tab: str = "") -> bytes:
     svg_yt = '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M5.5 3.8v8.4L12.5 8l-7-4.2z"/></svg>'
     svg_disc = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="1.8"/></svg>'
     svg_media = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="9" rx="1.5"/><path d="M6 14h4"/><path d="M8 12v2"/></svg>'
-    svg_discover = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><polygon points="10.8 5.2 9.1 9.1 5.2 10.8 6.9 6.9 10.8 5.2"/></svg>'
+    svg_discover = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 12V4l7-1.5V10.5"/><circle cx="4.5" cy="12" r="1.5"/><circle cx="11.5" cy="10.5" r="1.5"/></svg>'
     svg_wifi = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.2 6.2a8.5 8.5 0 0 1 11.6 0"/><path d="M4.6 8.9a5.2 5.2 0 0 1 6.8 0"/><circle cx="8" cy="12" r="1" fill="currentColor" stroke="none"/></svg>'
 
     tab_buttons = []
@@ -1315,7 +1318,7 @@ def render_app_html(state: ProxyState, requested_tab: str = "") -> bytes:
         tab_buttons.append(f'<button id="tab-btn-media" class="{cls}">{svg_media}<span>Jellyfin</span><kbd>F1</kbd></button>')
     if features["discover"]:
         cls = "tab-btn active" if active_tab == "discover" else "tab-btn"
-        tab_buttons.append(f'<button id="tab-btn-discover" class="{cls}">{svg_discover}<span>Discover</span><kbd>F6</kbd></button>')
+        tab_buttons.append(f'<button id="tab-btn-discover" class="{cls}">{svg_discover}<span>Jukebox</span><kbd>F6</kbd></button>')
     if features["gmail"]:
         cls = "tab-btn active" if active_tab == "gmail" else "tab-btn"
         tab_buttons.append(f'<button id="tab-btn-gmail" class="{cls}">{svg_gmail}<span>Gmail</span><kbd>F2</kbd></button>')
@@ -1346,10 +1349,10 @@ def render_app_html(state: ProxyState, requested_tab: str = "") -> bytes:
         panes.append(
             f'<div id="pane-discover" class="{cls}">\n'
             '      <div class="disc-card">\n'
-            '        <h2>Discover</h2>\n'
-            '        <div class="disc-meta">Media discovery at <b>http://debian.local:8095/#/discover</b></div>\n'
+            '        <h2>Jukebox</h2>\n'
+            '        <div class="disc-meta">Jukebox at <b>http://debian.local:8095/#/discover</b></div>\n'
             '        <div class="disc-actions">\n'
-            '          <a id="btn-open-discover" class="disc-btn" href="http://debian.local:8095/#/discover" style="text-decoration:none;display:inline-block;">Open Discover</a>\n'
+            '          <a id="btn-open-discover" class="disc-btn" href="http://debian.local:8095/#/discover" style="text-decoration:none;display:inline-block;">Open Jukebox</a>\n'
             '        </div>\n'
             '      </div>\n'
             '    </div>'
@@ -2112,6 +2115,99 @@ def refresh_local_logs(state: ProxyState) -> None:
     except OSError:
         pass
 
+    try:
+        bios_ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        bparts = [f"=== 5s-browser BIOS / UEFI snapshot ({bios_ts}) ===\n"]
+        bparts.append("--- DMI / SMBIOS ---\n")
+        dmi_fields = (
+            "bios_vendor",
+            "bios_version",
+            "bios_date",
+            "bios_release",
+            "sys_vendor",
+            "product_name",
+            "product_version",
+            "board_name",
+            "board_version",
+        )
+        for field in dmi_fields:
+            p = f"/sys/class/dmi/id/{field}"
+            if os.path.isfile(p):
+                try:
+                    with open(p, "r", encoding="utf-8", errors="replace") as df:
+                        bparts.append(f"{field}: {df.read().strip()}\n")
+                except OSError:
+                    pass
+
+        efi_dir = "/sys/firmware/efi"
+        efivars_dir = "/sys/firmware/efi/efivars"
+        bparts.append(f"--- UEFI Firmware ---\nefi_present: {os.path.isdir(efi_dir)}\n")
+        if os.path.isdir(efivars_dir):
+            def _read_efivar_bytes(prefix: str) -> bytes | None:
+                try:
+                    for fn in os.listdir(efivars_dir):
+                        if fn.startswith(prefix + "-"):
+                            with open(os.path.join(efivars_dir, fn), "rb") as ef:
+                                raw = ef.read()
+                            return raw[4:] if len(raw) > 4 else b""
+                except OSError:
+                    pass
+                return None
+
+            for flag_name in ("SecureBoot", "SetupMode", "AuditMode", "DeployedMode"):
+                val = _read_efivar_bytes(flag_name)
+                if val:
+                    bparts.append(f"{flag_name}: {val[0]}\n")
+            bc = _read_efivar_bytes("BootCurrent")
+            if bc and len(bc) >= 2:
+                bparts.append(f"BootCurrent: {int.from_bytes(bc[:2], 'little'):04X}\n")
+            to = _read_efivar_bytes("Timeout")
+            if to and len(to) >= 2:
+                bparts.append(f"BootTimeout: {int.from_bytes(to[:2], 'little')}s\n")
+            bo = _read_efivar_bytes("BootOrder")
+            if bo and len(bo) >= 2:
+                order = [f"{int.from_bytes(bo[i:i+2], 'little'):04X}" for i in range(0, len(bo) - 1, 2)]
+                bparts.append(f"BootOrder: {','.join(order)}\n")
+            try:
+                interesting = sorted(
+                    fn for fn in os.listdir(efivars_dir)
+                    if any(k in fn.lower() for k in ("fastboot", "secureboot", "boot0", "hp", "insyde", "legacy", "csm", "pxe", "tpm"))
+                )
+                if interesting:
+                    bparts.append("efivars_matching: " + ", ".join(interesting[:60]) + "\n")
+            except OSError:
+                pass
+
+        if shutil.which("efibootmgr"):
+            bparts.append("--- efibootmgr -v ---\n" + _run_text_cmd(["efibootmgr", "-v"], timeout_s=3.0))
+
+        fw_attr_root = "/sys/class/firmware-attributes"
+        if os.path.isdir(fw_attr_root):
+            bparts.append("--- firmware-attributes ---\n")
+            for drv in sorted(os.listdir(fw_attr_root)):
+                attrs_dir = os.path.join(fw_attr_root, drv, "attributes")
+                if not os.path.isdir(attrs_dir):
+                    continue
+                for attr in sorted(os.listdir(attrs_dir)):
+                    cur_p = os.path.join(attrs_dir, attr, "current_value")
+                    if os.path.isfile(cur_p):
+                        try:
+                            with open(cur_p, "r", encoding="utf-8", errors="replace") as af:
+                                bparts.append(f"{drv}/{attr} = {af.read().strip()}\n")
+                        except OSError:
+                            pass
+
+        if shutil.which("dmidecode"):
+            bparts.append("--- dmidecode -t bios ---\n" + _run_text_cmd(["dmidecode", "-t", "bios"], timeout_s=3.0))
+
+        if shutil.which("lspci"):
+            bparts.append("--- lspci ---\n" + _run_text_cmd(["lspci"], timeout_s=3.0))
+
+        with open(os.path.join(state.logs_dir, "bios-uefi.log"), "w", encoding="utf-8") as f:
+            f.write("".join(bparts))
+    except OSError:
+        pass
+
 
 def _mount_usb_partition(path: str, fstype: str, mount_dir: str) -> tuple[bool, str]:
     attempts: list[list[str]] = []
@@ -2391,7 +2487,7 @@ def render_diag_html() -> bytes:
       <p style="margin:0 0 8px 0;color:#94a3b8;font-size:12px;">Choose which tabs load on the next boot. Changes are saved to <code>features.json</code> (and <code>wifi.txt</code> if present).</p>
       <div class="tab-toggles">
         <label class="tab-toggle"><input id="feat-media" type="checkbox"><span>Jellyfin</span><kbd>F1</kbd></label>
-        <label class="tab-toggle"><input id="feat-discover" type="checkbox"><span>Discover</span><kbd>F6</kbd></label>
+        <label class="tab-toggle"><input id="feat-discover" type="checkbox"><span>Jukebox</span><kbd>F6</kbd></label>
         <label class="tab-toggle"><input id="feat-gmail" type="checkbox"><span>Gmail</span><kbd>F2</kbd></label>
         <label class="tab-toggle"><input id="feat-youtube" type="checkbox"><span>YouTube</span><kbd>F3</kbd></label>
         <label class="tab-toggle"><input id="feat-disc" type="checkbox"><span>Disc</span><kbd>F5</kbd></label>
@@ -2936,6 +3032,8 @@ def make_handler(state: ProxyState):
                 tab = str(data.get("tab", "") or "").strip().lower()
                 if tab == "jellyfin":
                     tab = "media"
+                elif tab == "jukebox":
+                    tab = "discover"
                 if tab in ("gmail", "youtube", "disc", "media", "discover", "diag"):
                     with state.lock:
                         state._pending_tab = tab

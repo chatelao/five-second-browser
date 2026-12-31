@@ -1,12 +1,22 @@
 {
   "manifest_version": 3,
   "name": "5s-browser Appliance Shell",
-  "version": "0.7.0",
-  "description": "Manages Jellyfin (F1), Gmail (F2), YouTube (F3), Disc (F5), and optional Discover (F6) tabs with Broadwell Gen8 H.264/VA-API filtering and startup diagnostics.",
+  "version": "0.8.0",
+  "description": "Manages Jellyfin (F1), Gmail (F2), YouTube (F3), Disc (F5), and optional Jukebox (F6) tabs with Broadwell Gen8 H.264/VA-API filtering, Jellyfin Guest auto-login, YouTube TV QR-code login, and startup diagnostics.",
   "permissions": [
     "tabs",
-    "webNavigation"
+    "webNavigation",
+    "declarativeNetRequest"
   ],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "yt_tv_ua",
+        "enabled": true,
+        "path": "yt_tv_rules.json"
+      }
+    ]
+  },
   "host_permissions": [
     "https://mail.google.com/*",
     "https://www.youtube.com/*",

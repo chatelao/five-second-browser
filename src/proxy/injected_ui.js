@@ -33,7 +33,7 @@
     });
   } catch (_) {}
 
-  // 3. 24px Multi-Tab Appliance Bar + Hotkeys (F1/Alt+1 = Jellyfin, F2/Alt+2 = Gmail, F3/Alt+3 = YouTube, F5/Alt+5 = Disc, F6/Alt+6 = Discover)
+  // 3. 24px Multi-Tab Appliance Bar + Hotkeys (F1/Alt+1 = Jellyfin, F2/Alt+2 = Gmail, F3/Alt+3 = YouTube, F5/Alt+5 = Disc, F6/Alt+6 = Jukebox)
   const GMAIL_URL = "https://mail.google.com/";
   const YOUTUBE_URL = "https://www.youtube.com/";
   const MEDIA_URL = "http://debian.local:8096/web/#/home";
@@ -66,9 +66,9 @@
     if ((effectiveTab === "media" || effectiveTab === "jellyfin") && enabledFeatures.media) {
       target = MEDIA_URL;
       label = "Jellyfin";
-    } else if (effectiveTab === "discover" && enabledFeatures.discover) {
+    } else if ((effectiveTab === "discover" || effectiveTab === "jukebox") && enabledFeatures.discover) {
       target = DISCOVER_URL;
-      label = "Discover";
+      label = "Jukebox";
     } else if (effectiveTab === "youtube" && enabledFeatures.youtube) {
       target = YOUTUBE_URL;
       label = "YouTube";
@@ -81,7 +81,7 @@
         label = "Jellyfin";
       } else if (enabledFeatures.discover) {
         target = DISCOVER_URL;
-        label = "Discover";
+        label = "Jukebox";
       } else if (enabledFeatures.gmail) {
         target = GMAIL_URL;
         label = "Gmail";
@@ -106,6 +106,7 @@
 
   function switchTab(tabName) {
     if (tabName === "jellyfin") tabName = "media";
+    if (tabName === "jukebox") tabName = "discover";
     if (isOnline && (tabName === "gmail" || tabName === "youtube" || tabName === "media" || tabName === "discover")) {
       hasRedirectedLive = false;
       maybeNavigateLive(tabName);
