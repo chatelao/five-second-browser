@@ -270,6 +270,39 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   }
 });
 
+try {
+  if (chrome.declarativeNetRequest && typeof chrome.declarativeNetRequest.updateDynamicRules === "function") {
+    chrome.declarativeNetRequest.updateDynamicRules(
+      {
+        removeRuleIds: [1],
+        addRules: [
+          {
+            id: 1,
+            priority: 1,
+            action: {
+              type: "modifyHeaders",
+              requestHeaders: [
+                {
+                  header: "User-Agent",
+                  operation: "set",
+                  value: "Mozilla/5.0 (SMART-TV; LINUX; Tizen 6.5) AppleWebKit/537.36 (KHTML, like Gecko) 85.0.4183.93/6.5 TV Safari/537.36"
+                }
+              ]
+            },
+            condition: {
+              urlFilter: "||youtube.com/tv",
+              resourceTypes: ["main_frame", "sub_frame", "xmlhttprequest", "script"]
+            }
+          }
+        ]
+      },
+      function () {
+        void chrome.runtime.lastError;
+      }
+    );
+  }
+} catch (_) {}
+
 appLog("info", "5s-browser extension background worker started");
 pollProxyOnline();
 setInterval(pollProxyOnline, 1500);
