@@ -139,10 +139,10 @@ if [[ ! -f "$ROOTFS/opt/5s-browser/boot/systemd-bootx64.efi" ]]; then
 fi
 if [[ -n "${FAST_KERNEL_TAR:-}" && -f "$FAST_KERNEL_TAR" ]]; then
   echo "2c. Installing custom zero-initramfs fast kernel from $FAST_KERNEL_TAR..."
-  tar --numeric-owner -I "lz4 -d" -xf "$FAST_KERNEL_TAR" -C "$ROOTFS"
+  tar --numeric-owner --keep-directory-symlink -I "lz4 -d" -xf "$FAST_KERNEL_TAR" -C "$ROOTFS"
   for _fmod_dir in "$ROOTFS/lib/modules/"*-5s-fast; do
     if [[ -d "$_fmod_dir" ]]; then
-      chroot "$ROOTFS" depmod -a "$(basename "$_fmod_dir")"
+      PATH=/usr/sbin:/usr/bin:/sbin:/bin chroot "$ROOTFS" depmod -a "$(basename "$_fmod_dir")"
     fi
   done
 fi
