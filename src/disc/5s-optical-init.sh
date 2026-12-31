@@ -36,7 +36,7 @@ fi
 
 # On internal SATA SSD, ahci is already loaded from t=0; if no optical drive (SCSI type 5)
 # is present at all, skip the 15s delay and 4s polling so late Bluetooth init isn't delayed.
-if [[ -d /sys/module/ahci && ! -e "$OPTICAL_DEV" ]]; then
+if [[ ( -d /sys/module/ahci || -d /sys/bus/pci/drivers/ahci ) && ! -e "$OPTICAL_DEV" ]]; then
   _has_atapi=0
   for _tfile in /sys/class/scsi_device/*/device/type; do
     if [[ -r "$_tfile" ]] && [[ "$(cat "$_tfile" 2>/dev/null || echo "")" == "5" ]]; then
@@ -62,7 +62,7 @@ if [[ -f "$STATE_DIR/features.json" ]] && grep -q '"disc"[[:space:]]*:[[:space:]
 fi
 
 # Run modprobe ahci asynchronously only if not already loaded (on internal SATA SSD it is already loaded at t=0)
-if [[ ! -d /sys/module/ahci ]]; then
+if [[ ! -d /sys/module/ahci && ! -d /sys/bus/pci/drivers/ahci ]]; then
   if modprobe ahci 2>/dev/null & then
     usb_log "optical" "modprobe ahci started asynchronously"
   fi

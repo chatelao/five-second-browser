@@ -309,12 +309,30 @@ editor no
 console-mode keep
 EOF
 
-cat > "$MOUNT_TARGET/boot/efi/loader/entries/5s-browser.conf" <<'EOF'
-title 5s-browser (SSD Direct UEFI)
+cat > "$MOUNT_TARGET/boot/efi/loader/entries/5s-browser-stock.conf" <<'EOF'
+title 5s-browser (Stock Debian Kernel Fallback)
 linux /vmlinuz
 initrd /initrd.img
 options root=LABEL=5s-root ro quiet loglevel=3 log_buf_len=4M rd.udev.log_level=3 mitigations=off intel_iommu=off initcall_blacklist=crb_acpi_driver_init usb-storage.delay_use=0 i915.fastboot=1 vt.global_cursor_default=0 modprobe.blacklist=btusb,bluetooth,uvcvideo,pcspkr,hp_accel,lis3lv02d,i2c_i801,at24,intel_rapl_common,intel_rapl_msr,hp_wmi init=/opt/5s-browser/bin/5s-init
 EOF
+
+ROOT_PARTUUID=""
+if command -v blkid >/dev/null 2>&1; then
+  ROOT_PARTUUID="$(blkid -s PARTUUID -o value "$ROOT_PART" 2>/dev/null || true)"
+fi
+
+if [[ -f "$MOUNT_TARGET/opt/5s-browser/boot/vmlinuz-5s-fast" && -n "$ROOT_PARTUUID" ]]; then
+  echo "Enabling zero-initramfs fast kernel (root=PARTUUID=${ROOT_PARTUUID})..."
+  cp -f "$MOUNT_TARGET/opt/5s-browser/boot/vmlinuz-5s-fast" "$MOUNT_TARGET/boot/efi/vmlinuz-fast"
+  cat > "$MOUNT_TARGET/boot/efi/loader/entries/5s-browser.conf" <<EOF
+title 5s-browser (SSD Fast Zero-Initramfs Kernel)
+linux /vmlinuz-fast
+options root=PARTUUID=${ROOT_PARTUUID} rw rootwait quiet loglevel=3 log_buf_len=4M mitigations=off intel_iommu=off usb-storage.delay_use=0 i915.fastboot=1 vt.global_cursor_default=0 modprobe.blacklist=btusb,bluetooth,uvcvideo,pcspkr,hp_accel,lis3lv02d,i2c_i801,at24,intel_rapl_common,intel_rapl_msr,hp_wmi init=/opt/5s-browser/bin/5s-init
+EOF
+else
+  cp -f "$MOUNT_TARGET/boot/efi/loader/entries/5s-browser-stock.conf" \
+        "$MOUNT_TARGET/boot/efi/loader/entries/5s-browser.conf"
+fi
 
 umount "$MOUNT_TARGET/sys" "$MOUNT_TARGET/proc" "$MOUNT_TARGET/dev" "$MOUNT_TARGET/boot/efi" "$MOUNT_TARGET"
 sync

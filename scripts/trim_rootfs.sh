@@ -97,60 +97,67 @@ trim_rootfs() {
   fi
 
   echo "   [trim] Pruning unused kernel modules (keeping Broadwell-U, AC-3165, USB3/SD/SATA/Optical/Audio, QEMU)..."
-  local kver=""
   if [[ -d "$rootfs/lib/modules" ]]; then
-    kver="$(find "$rootfs/lib/modules" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort | tail -n 1 || true)"
-  fi
+    local mod_dir kver kmod
+    for mod_dir in "$rootfs/lib/modules"/*; do
+      [[ -d "$mod_dir" ]] || continue
+      kver="$(basename "$mod_dir")"
+      if [[ "$kver" == *-5s-fast ]]; then
+        echo "   [trim] Keeping pre-stripped custom kernel modules: $kver"
+        chroot "$rootfs" depmod -a "$kver"
+        continue
+      fi
+      kmod="$mod_dir/kernel"
+      if [[ -d "$kmod" ]]; then
+        rm -rf \
+          "$kmod/drivers/gpu/drm/amd" \
+          "$kmod/drivers/gpu/drm/nouveau" \
+          "$kmod/drivers/gpu/drm/radeon" \
+          "$kmod/drivers/gpu/drm/ast" \
+          "$kmod/drivers/gpu/drm/mgag200" \
+          "$kmod/drivers/gpu/drm/vmwgfx" \
+          "$kmod/drivers/gpu/drm/gma500" \
+          "$kmod/drivers/gpu/drm/vboxvideo" \
+          "$kmod/drivers/gpu/drm/udl" \
+          "$kmod/drivers/gpu/drm/qxl" \
+          "$kmod/drivers/net/wireless/ath" \
+          "$kmod/drivers/net/wireless/broadcom" \
+          "$kmod/drivers/net/wireless/cisco" \
+          "$kmod/drivers/net/wireless/intersil" \
+          "$kmod/drivers/net/wireless/marvell" \
+          "$kmod/drivers/net/wireless/mediatek" \
+          "$kmod/drivers/net/wireless/ralink" \
+          "$kmod/drivers/net/wireless/realtek" \
+          "$kmod/drivers/net/wireless/st" \
+          "$kmod/drivers/net/wireless/ti" \
+          "$kmod/drivers/net/wireless/zydas" \
+          "$kmod/drivers/net/ethernet" \
+          "$kmod/drivers/net/wan" \
+          "$kmod/drivers/net/can" \
+          "$kmod/drivers/infiniband" \
+          "$kmod/drivers/staging" \
+          "$kmod/drivers/hwmon" \
+          "$kmod/drivers/iio" \
+          "$kmod/drivers/scsi/megaraid" \
+          "$kmod/drivers/scsi/mpt3sas" \
+          "$kmod/drivers/scsi/qla2xxx" \
+          "$kmod/drivers/scsi/qla4xxx" \
+          "$kmod/drivers/scsi/lpfc" \
+          "$kmod/drivers/scsi/bnx2i" \
+          "$kmod/drivers/scsi/be2iscsi" \
+          "$kmod/drivers/scsi/csiostor" \
+          "$kmod/drivers/scsi/fcoe" \
+          "$kmod/drivers/scsi/libfc" \
+          "$kmod/drivers/scsi/smartpqi" \
+          "$kmod/drivers/scsi/aacraid" 2>/dev/null || true
 
-  if [[ -n "$kver" && -d "$rootfs/lib/modules/$kver/kernel" ]]; then
-    local kmod="$rootfs/lib/modules/$kver/kernel"
-    rm -rf \
-      "$kmod/drivers/gpu/drm/amd" \
-      "$kmod/drivers/gpu/drm/nouveau" \
-      "$kmod/drivers/gpu/drm/radeon" \
-      "$kmod/drivers/gpu/drm/ast" \
-      "$kmod/drivers/gpu/drm/mgag200" \
-      "$kmod/drivers/gpu/drm/vmwgfx" \
-      "$kmod/drivers/gpu/drm/gma500" \
-      "$kmod/drivers/gpu/drm/vboxvideo" \
-      "$kmod/drivers/gpu/drm/udl" \
-      "$kmod/drivers/gpu/drm/qxl" \
-      "$kmod/drivers/net/wireless/ath" \
-      "$kmod/drivers/net/wireless/broadcom" \
-      "$kmod/drivers/net/wireless/cisco" \
-      "$kmod/drivers/net/wireless/intersil" \
-      "$kmod/drivers/net/wireless/marvell" \
-      "$kmod/drivers/net/wireless/mediatek" \
-      "$kmod/drivers/net/wireless/ralink" \
-      "$kmod/drivers/net/wireless/realtek" \
-      "$kmod/drivers/net/wireless/st" \
-      "$kmod/drivers/net/wireless/ti" \
-      "$kmod/drivers/net/wireless/zydas" \
-      "$kmod/drivers/net/ethernet" \
-      "$kmod/drivers/net/wan" \
-      "$kmod/drivers/net/can" \
-      "$kmod/drivers/infiniband" \
-      "$kmod/drivers/staging" \
-      "$kmod/drivers/hwmon" \
-      "$kmod/drivers/iio" \
-      "$kmod/drivers/scsi/megaraid" \
-      "$kmod/drivers/scsi/mpt3sas" \
-      "$kmod/drivers/scsi/qla2xxx" \
-      "$kmod/drivers/scsi/qla4xxx" \
-      "$kmod/drivers/scsi/lpfc" \
-      "$kmod/drivers/scsi/bnx2i" \
-      "$kmod/drivers/scsi/be2iscsi" \
-      "$kmod/drivers/scsi/csiostor" \
-      "$kmod/drivers/scsi/fcoe" \
-      "$kmod/drivers/scsi/libfc" \
-      "$kmod/drivers/scsi/smartpqi" \
-      "$kmod/drivers/scsi/aacraid" 2>/dev/null || true
+        # Prune drivers/media except cec.ko and rc-core.ko (required by drm_display_helper -> i915)
+        if [[ -d "$kmod/drivers/media" ]]; then
+          find "$kmod/drivers/media" -mindepth 1 -maxdepth 1 ! -name 'cec' ! -name 'rc' -exec rm -rf {} + 2>/dev/null || true
+        fi
 
-    # Prune drivers/media except cec.ko and rc-core.ko (required by drm_display_helper -> i915)
-    if [[ -d "$kmod/drivers/media" ]]; then
-      find "$kmod/drivers/media" -mindepth 1 -maxdepth 1 ! -name 'cec' ! -name 'rc' -exec rm -rf {} + 2>/dev/null || true
-    fi
-
-    chroot "$rootfs" depmod -a "$kver"
+        chroot "$rootfs" depmod -a "$kver"
+      fi
+    done
   fi
 }

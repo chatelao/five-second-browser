@@ -258,10 +258,22 @@ for boot_cfg in "$MNT_DIR/boot/efi/loader/entries/5s-browser.conf" "$MNT_DIR/boo
     exit 1
   fi
 done
-if ! grep -q "root=LABEL=5s-root" "$MNT_DIR/boot/efi/loader/entries/5s-browser.conf"; then
-  echo "ERROR: Installed 5s-browser.conf missing root=LABEL=5s-root" >&2
+if ! grep -qE "root=(PARTUUID=|LABEL=5s-root)" "$MNT_DIR/boot/efi/loader/entries/5s-browser.conf"; then
+  echo "ERROR: Installed 5s-browser.conf missing root=PARTUUID= or root=LABEL=5s-root" >&2
   cat "$MNT_DIR/boot/efi/loader/entries/5s-browser.conf" >&2 || true
   exit 1
+fi
+if grep -q "^linux /vmlinuz-fast" "$MNT_DIR/boot/efi/loader/entries/5s-browser.conf"; then
+  if grep -q "^initrd " "$MNT_DIR/boot/efi/loader/entries/5s-browser.conf"; then
+    echo "ERROR: Fast zero-initramfs 5s-browser.conf unexpectedly contains an initrd line" >&2
+    cat "$MNT_DIR/boot/efi/loader/entries/5s-browser.conf" >&2 || true
+    exit 1
+  fi
+  if [[ ! -f "$MNT_DIR/boot/efi/loader/entries/5s-browser-stock.conf" ]]; then
+    echo "ERROR: Missing stock fallback entry 5s-browser-stock.conf" >&2
+    exit 1
+  fi
+  echo "[iso-e2e] Zero-initramfs fast kernel entry (/vmlinuz-fast) + stock fallback verified."
 fi
 
 echo "[iso-e2e] Installed SSD layout verified (EFI Direct UEFI, root, fstab, GRUB fallback, autoinstall hook removed)."
@@ -344,6 +356,10 @@ while (( SECONDS < DEADLINE )); do
     echo "ERROR: Fatal kernel/PID 1/browser/module failure detected on reboot from installed SSD:" >&2
     tail -n 80 "$BOOT_SERIAL" >&2 || true
     exit 1
+  fi
+  if [[ "${LOGGED_KERNEL_BANNER:-0}" == "0" ]] && grep -q "Linux version " "$BOOT_SERIAL" 2>/dev/null; then
+    LOGGED_KERNEL_BANNER=1
+    echo "[iso-e2e] Booted kernel: $(grep -m 1 "Linux version " "$BOOT_SERIAL" | tr -d '\r')"
   fi
   if grep -q "init=/opt/5s-browser/bin/5s-init" "$BOOT_SERIAL" 2>/dev/null; then
     BOOTED_KERNEL=1

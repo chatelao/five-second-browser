@@ -20,6 +20,7 @@
 #include <sys/reboot.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -252,6 +253,25 @@ static int is_fast_internal_root(void) {
         strcmp(fstype, "rootfs") == 0 || strcmp(fstype, "tmpfs") == 0) {
         return 0;
     }
+    struct stat st_root;
+    if (stat("/", &st_root) == 0) {
+        char sys_rem[PATH_MAX];
+        unsigned int maj = major(st_root.st_dev);
+        unsigned int min = minor(st_root.st_dev);
+        snprintf(sys_rem, sizeof(sys_rem), "/sys/dev/block/%u:%u/../removable", maj, min);
+        int rfd = open(sys_rem, O_RDONLY | O_CLOEXEC);
+        if (rfd < 0) {
+            snprintf(sys_rem, sizeof(sys_rem), "/sys/dev/block/%u:%u/removable", maj, min);
+            rfd = open(sys_rem, O_RDONLY | O_CLOEXEC);
+        }
+        if (rfd >= 0) {
+            char ch = '\0';
+            ssize_t n = read(rfd, &ch, 1);
+            close(rfd);
+            return (n == 1 && ch == '0');
+        }
+    }
+
     if (strncmp(dev, "/dev/", 5) != 0) return 0;
 
     const char *bname = dev + 5;

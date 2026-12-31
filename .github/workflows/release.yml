@@ -63,6 +63,12 @@ jobs:
           path: ~/.cache/ipxe-bin
           key: ${{ runner.os }}-ipxe-efi-${{ hashFiles('scripts/build_ipxe_usb.sh') }}
 
+      - name: Restore custom fast kernel cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/fast-kernel
+          key: ${{ runner.os }}-fast-kernel-v1-${{ hashFiles('scripts/build_fast_kernel.sh', 'src/kernel/5s-fast.config') }}
+
       - name: Install build, test, and packaging dependencies
         run: |
           mkdir -p ~/.cache/apt-archives/partial
@@ -72,6 +78,7 @@ jobs:
             -o Dir::Cache::archives="$HOME/.cache/apt-archives" \
             -o APT::Keep-Downloaded-Packages="true" \
             gcc make python3 lz4 dpkg shellcheck binutils curl liblzma-dev \
+            bc bison flex libelf-dev libssl-dev kmod \
             debootstrap squashfs-tools grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools dosfstools debian-archive-keyring parted xz-utils e2fsprogs \
             systemd-boot-efi qemu-system-x86 ovmf linux-image-virtual cpio gzip
           sudo chown -R "$(id -u):$(id -g)" ~/.cache/apt-archives
@@ -92,9 +99,11 @@ jobs:
           make package
           bash tests/test_release_bundle.sh
           REQUIRE_QEMU=1 bash tests/test_qemu_boot.sh
-          mkdir -p ~/.cache/base-rootfs ~/.cache/ipxe-bin
+          mkdir -p ~/.cache/base-rootfs ~/.cache/ipxe-bin ~/.cache/fast-kernel
+          FAST_KERNEL_CACHE_TAR="$HOME/.cache/fast-kernel/fast-kernel.tar.lz4" bash scripts/build_fast_kernel.sh
           sudo VERSION="$REL_VERSION" BUILD_TAG="$REL_TAG" BUILD_SHA="${GITHUB_SHA:-}" ENABLE_LIBDVDCSS=1 \
             BASE_ROOTFS_CACHE_TAR="$HOME/.cache/base-rootfs/bookworm-base.tar.lz4" \
+            FAST_KERNEL_TAR="$HOME/.cache/fast-kernel/fast-kernel.tar.lz4" \
             bash scripts/build_iso.sh
           sudo VERSION="$REL_VERSION" BUILD_TAG="$REL_TAG" BUILD_SHA="${GITHUB_SHA:-}" ENABLE_LIBDVDCSS=1 BASE_ROOTFS="$PWD/build/iso_work/rootfs" bash scripts/build_usb_img.sh
           IPXE_EFI="$HOME/.cache/ipxe-bin/ipxe.efi" bash scripts/build_ipxe_usb.sh

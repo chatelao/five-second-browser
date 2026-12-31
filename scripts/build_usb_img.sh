@@ -46,7 +46,9 @@ if [[ -n "$BASE_ROOTFS" && -d "$BASE_ROOTFS/opt/5s-browser" ]]; then
   cp -a "$BASE_ROOTFS/." "$STAGE_ROOTFS/"
   rm -f "$STAGE_ROOTFS/etc/systemd/system/multi-user.target.wants/5s-autoinstall.service" \
         "$STAGE_ROOTFS/etc/systemd/system/5s-autoinstall.service" \
-        "$STAGE_ROOTFS/opt/5s-browser/bin/iso-autoinstall.sh"
+        "$STAGE_ROOTFS/opt/5s-browser/bin/iso-autoinstall.sh" \
+        "$STAGE_ROOTFS/opt/5s-browser/boot/vmlinuz-5s-fast"
+  rm -rf "$STAGE_ROOTFS/lib/modules/"*-5s-fast
   mount --bind /dev "$STAGE_ROOTFS/dev"
   mount --bind /proc "$STAGE_ROOTFS/proc"
   mount --bind /sys "$STAGE_ROOTFS/sys"

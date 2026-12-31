@@ -7,6 +7,8 @@ on:
       - 'scripts/build_iso.sh'
       - 'scripts/trim_rootfs.sh'
       - 'scripts/build_ipxe_usb.sh'
+      - 'scripts/build_fast_kernel.sh'
+      - 'src/kernel/5s-fast.config'
       - '.github/workflows/release.yml'
       - '.github/workflows/warm-release-cache.yml'
   schedule:
@@ -66,8 +68,15 @@ jobs:
           path: ~/.cache/ipxe-bin
           key: ${{ runner.os }}-ipxe-efi-${{ hashFiles('scripts/build_ipxe_usb.sh') }}
 
+      - name: Cache custom fast kernel
+        id: cache-fast-kernel
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/fast-kernel
+          key: ${{ runner.os }}-fast-kernel-v1-${{ hashFiles('scripts/build_fast_kernel.sh', 'src/kernel/5s-fast.config') }}
+
       - name: Warm runner APT cache
-        if: steps.cache-apt.outputs.cache-hit != 'true' || steps.cache-rootfs.outputs.cache-hit != 'true' || steps.cache-ipxe.outputs.cache-hit != 'true'
+        if: steps.cache-apt.outputs.cache-hit != 'true' || steps.cache-rootfs.outputs.cache-hit != 'true' || steps.cache-ipxe.outputs.cache-hit != 'true' || steps.cache-fast-kernel.outputs.cache-hit != 'true'
         run: |
           mkdir -p ~/.cache/apt-archives/partial
           sudo rm -f /etc/apt/apt.conf.d/docker-clean
@@ -76,6 +85,7 @@ jobs:
             -o Dir::Cache::archives="$HOME/.cache/apt-archives" \
             -o APT::Keep-Downloaded-Packages="true" \
             gcc make python3 lz4 dpkg shellcheck binutils curl liblzma-dev \
+            bc bison flex libelf-dev libssl-dev kmod \
             debootstrap squashfs-tools grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools dosfstools debian-archive-keyring parted xz-utils e2fsprogs \
             systemd-boot-efi qemu-system-x86 ovmf linux-image-virtual cpio gzip
           sudo chown -R "$(id -u):$(id -g)" ~/.cache/apt-archives
@@ -96,3 +106,9 @@ jobs:
         run: |
           mkdir -p ~/.cache/ipxe-bin
           IPXE_EFI="$HOME/.cache/ipxe-bin/ipxe.efi" bash scripts/build_ipxe_usb.sh
+
+      - name: Warm custom fast kernel cache
+        if: steps.cache-fast-kernel.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.cache/fast-kernel
+          FAST_KERNEL_CACHE_TAR="$HOME/.cache/fast-kernel/fast-kernel.tar.lz4" bash scripts/build_fast_kernel.sh
