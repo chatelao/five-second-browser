@@ -1111,8 +1111,7 @@ int main(int argc, char **argv) {
         if (!deferred_started && getpid() == 1 && !test_mode) {
             int web_ready = (access("/run/5s-first-web-loaded", F_OK) == 0 ||
                              file_contains_ci("/run/5s-boot-marks", "first_web_loaded_uptime="));
-            int offline_ready = (!has_wifi_cfg && access("/run/5s-first-app-served", F_OK) == 0 &&
-                                 elapsed_ms_since(&g_boot_ts) >= 4000L);
+            int offline_ready = (!has_wifi_cfg && access("/run/5s-first-app-served", F_OK) == 0;
             int timed_out = (elapsed_ms_since(&g_boot_ts) >= 7000L);
             if (web_ready || offline_ready || timed_out) {
                 deferred_started = 1;
