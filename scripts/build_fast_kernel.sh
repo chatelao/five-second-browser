@@ -50,6 +50,16 @@ make -C "$KSRC" O="$KBUILD" allnoconfig
 KCONFIG_CONFIG="$KBUILD/.config" "$KSRC/scripts/kconfig/merge_config.sh" -m -O "$KBUILD" "$KBUILD/.config" "$KERNEL_CONFIG"
 make -C "$KSRC" O="$KBUILD" olddefconfig
 
+# Built-in early microcode (fixes TSC_DEADLINE/SRBDS on Broadwell) when the build host has it.
+UCODE_FILE="intel-ucode/06-3d-04"
+if [[ -f "/lib/firmware/$UCODE_FILE" ]]; then
+  echo "[fast-kernel] Embedding built-in microcode $UCODE_FILE"
+  "$KSRC/scripts/config" --file "$KBUILD/.config" --set-str EXTRA_FIRMWARE "$UCODE_FILE"
+  make -C "$KSRC" O="$KBUILD" olddefconfig
+else
+  echo "[fast-kernel] WARNING: /lib/firmware/$UCODE_FILE not found; building without built-in microcode" >&2
+fi
+
 REQUIRED_SYMBOLS=(
   "CONFIG_64BIT=y"
   "CONFIG_GENERIC_CPU=y"
@@ -86,6 +96,7 @@ REQUIRED_SYMBOLS=(
   "CONFIG_IP_MULTICAST=y"
   "CONFIG_PACKET=y"
   "CONFIG_EFIVAR_FS=y"
+  "CONFIG_RANDOM_TRUST_CPU=y"
 )
 
 MISSING_SYMS=()

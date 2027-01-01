@@ -220,6 +220,11 @@ static void fix_drm_permissions(void) {
 static void start_system_dbus_early(void) {
     if (access("/run/dbus/system_bus_socket", F_OK) == 0) return;
     if (access("/usr/bin/dbus-daemon", X_OK) != 0) return;
+    /* dbus-uuidgen/dbus-daemon can block on getrandom() until the CRNG is
+     * ready (~1.7s on the HP Pavilion); never stall PID 1 on them. */
+    pid_t pid = fork();
+    if (pid != 0) return;
+    (void)setsid();
     if ((access("/etc/machine-id", F_OK) != 0 || access("/var/lib/dbus/machine-id", F_OK) != 0) &&
         access("/usr/bin/dbus-uuidgen", X_OK) == 0) {
         char *uuid_argv[] = {"/usr/bin/dbus-uuidgen", "--ensure", NULL};
@@ -227,6 +232,22 @@ static void start_system_dbus_early(void) {
     }
     char *dbus_argv[] = {"/usr/bin/dbus-daemon", "--system", "--fork", "--nopidfile", NULL};
     (void)run_sync_cmd("/usr/bin/dbus-daemon", dbus_argv);
+    _exit(0);
+}
+
+/* Load GPU and Wi-Fi modules right away instead of waiting for udev/launch.sh. */
+static void spawn_early_modprobe_async(void) {
+    if (access("/sbin/modprobe", X_OK) != 0 && access("/usr/sbin/modprobe", X_OK) != 0) return;
+    const char *mp = access("/sbin/modprobe", X_OK) == 0 ? "/sbin/modprobe" : "/usr/sbin/modprobe";
+    static const char *const mods[] = {"i915", "iwlwifi", NULL};
+    for (size_t i = 0; mods[i] != NULL; i++) {
+        pid_t pid = fork();
+        if (pid != 0) continue;
+        (void)setsid();
+        char *argv[] = {(char *)mp, "-q", (char *)mods[i], NULL};
+        execv(mp, argv);
+        _exit(127);
+    }
 }
 
 static int is_fast_internal_root(void) {
@@ -308,6 +329,9 @@ static void setup_pid1_mounts(void) {
     }
     (void)chmod("/tmp", 01777);
     if (!is_submount("/run", "/")) (void)mount("tmpfs", "/run", "tmpfs", 0, "mode=0755");
+    if (access("/sys/firmware/efi", F_OK) == 0) {
+        (void)mount("efivarfs", "/sys/firmware/efi/efivars", "efivarfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL);
+    }
     (void)mount(NULL, "/", NULL, MS_REMOUNT | MS_NOATIME, NULL);
     {
         char hbuf[128] = "5s-browser";
@@ -338,6 +362,7 @@ static void setup_pid1_mounts(void) {
     mkdir("/run/dbus", 0755);
     mkdir("/var/lib/dbus", 0755);
     start_system_dbus_early();
+    spawn_early_modprobe_async();
 }
 
 static pid_t spawn_udevd_early_async(void) {

@@ -101,7 +101,12 @@
     if (y && target === YOUTUBE_URL) {
       y.innerHTML = '<div class="yt-card"><b>Opening live ' + label + '...</b></div>';
     }
-    window.location.href = target;
+    /* The extension navigates this tab itself (tabs.update) as soon as the network is
+     * online. Only fall back to an in-page redirect if the page is still here afterwards,
+     * otherwise both navigations race and the first one fails with net::ERR_ABORTED. */
+    setTimeout(function () {
+      if (window.location.pathname === "/app") window.location.href = target;
+    }, 1500);
   }
 
   function switchTab(tabName) {

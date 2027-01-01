@@ -252,8 +252,15 @@ if command -v dbus-daemon >/dev/null 2>&1 && [[ ! -S "${XDG_RUNTIME_DIR}/bus" ]]
 fi
 
 if [[ ! -e /dev/dri/card0 && ! -e /dev/dri/card1 ]] && command -v modprobe >/dev/null 2>&1; then
-  log_msg "5s-browser: running modprobe i915..."
-  modprobe i915 2>&1 | while IFS= read -r line; do log_msg "modprobe i915: $line"; done || true
+  log_msg "5s-browser: waiting for i915 (loaded early by 5s-init)..."
+  for _ in $(seq 1 15); do
+    [[ -e /dev/dri/card0 || -e /dev/dri/card1 ]] && break
+    sleep 0.02
+  done
+  if [[ ! -e /dev/dri/card0 && ! -e /dev/dri/card1 ]]; then
+    log_msg "5s-browser: running modprobe i915..."
+    modprobe i915 2>&1 | while IFS= read -r line; do log_msg "modprobe i915: $line"; done || true
+  fi
 fi
 
 for _ in $(seq 1 200); do
