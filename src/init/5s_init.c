@@ -306,7 +306,6 @@ static void fix_drm_permissions(void) {
         char path[PATH_MAX];
         snprintf(path, sizeof(path), "/dev/dri/%s", ent->d_name);
         struct stat st;
-
         if (stat(path, &st) == 0 && pw != NULL) {
             if (!user_in_group(pw, st.st_gid)) {
                 if (chown(path, (uid_t)-1, pw->pw_gid) != 0) {
@@ -863,6 +862,7 @@ int main(int argc, char **argv) {
     snprintf(cache_dir, sizeof(cache_dir), "%.4000s/chromium_cache", state_dir);
 
     if (!test_mode) {
+        int cache_chown_err = 0;
         mkdir(state_dir, 0755);
         mkdir(logs_dir, 0755);
         mkdir(cache_dir, 0755);
@@ -871,7 +871,6 @@ int main(int argc, char **argv) {
                 (void)mount("tmpfs", logs_dir, "tmpfs", 0, "size=64M,mode=0755");
             }
             struct passwd *pw = getpwnam("kiosk");
-            int cache_chown_err = 0;
             if (!fast_internal_root) {
                 /* Live USB: keep Chromium disk cache in RAM to avoid USB 2.0 write stalls. */
                 if (!is_submount(cache_dir, state_dir)) {
@@ -894,6 +893,12 @@ int main(int argc, char **argv) {
                  (int)getpid(), pre_init_ms / 1000L, pre_init_ms % 1000L, mounts_ms, state_dir, bin_dir);
         if (cache_chown_err != 0) {
             log_boot("5s-init: WARN chown(%s) failed: %s", cache_dir, strerror(cache_chown_err));
+        }
+
+        int mfd = open("/run/5s-boot-marks", O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+        if (mfd >= 0) {
+            dprintf(mfd, "5s_init_entry_ms=%ld\n5s_init_mounts_ms=%ld\n", pre_init_ms, mounts_ms);
+            close(mfd);
         }
     }
 
