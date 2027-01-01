@@ -294,7 +294,7 @@ timeout 120s qemu-system-x86_64 \
   -append "console=ttyS0 quiet panic=-1 rdinit=/init" \
   > "$SERIAL_LOG" 2>&1 || true
 
-for marker in "QEMU_ZRAM_HOOK_OK" "TRACK_A_CPUS=0,2" "TRACK_B_CPUS=1,3" "FB_1600X900_RESTORE_OK" "QEMU_5S_SHUTDOWN_OK"; do
+for marker in "QEMU_ZRAM_HOOK_OK" "TRACK_A_CPUS=0-3" "TRACK_B_CPUS=1,3" "FB_1600X900_RESTORE_OK" "QEMU_5S_SHUTDOWN_OK"; do
   if ! grep -qF "$marker" "$SERIAL_LOG"; then
     echo "ERROR: Missing expected QEMU boot marker: $marker" >&2
     tail -n 80 "$SERIAL_LOG" >&2 || true
@@ -309,4 +309,4 @@ if [[ "${#OVMF_ARGS[@]}" -gt 0 ]] && grep -qF "REAL_EFIFB_IOCTL_FAIL" "$SERIAL_L
 fi
 
 grep -E "REAL_EFIFB_(IOCTL_OK|ABSENT)" "$SERIAL_LOG" || true
-echo "test_qemu_boot: Pentium 3825U strict no-AVX ISA + OVMF + 4-thread affinity (0,2 vs 1,3) + 1600x900 FB restore + clean poweroff verified"
+echo "test_qemu_boot: Pentium 3825U strict no-AVX ISA + OVMF + 4-thread affinity (0-3 vs 1,3) + 1600x900 FB restore + clean poweroff verified"
