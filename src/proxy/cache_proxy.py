@@ -2070,6 +2070,58 @@ def refresh_local_logs(state: ProxyState) -> None:
 
     if os.path.isfile("/run/5s-boot-marks"):
         try:
+            loader_guid = "4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
+            ev_dir = "/sys/firmware/efi/efivars"
+            fpdt_dir = "/sys/firmware/acpi/fpdt/boot"
+            fw_lines: list[str] = []
+            fw_to_kernel_s: float | None = None
+
+            if os.path.isdir(fpdt_dir):
+                for fn in sorted(os.listdir(fpdt_dir)):
+                    fp = os.path.join(fpdt_dir, fn)
+                    if not os.path.isfile(fp):
+                        continue
+                    try:
+                        with open(fp, "r", encoding="utf-8", errors="replace") as ff:
+                            raw_v = ff.read().strip()
+                        if fn.endswith("_ns") and raw_v.isdigit():
+                            sec = int(raw_v) / 1e9
+                            fw_lines.append(f"fpdt.{fn}: {raw_v} ({sec:.3f}s)")
+                            if fn == "exit_boot_services_exit_ns" and sec > 0:
+                                fw_to_kernel_s = sec
+                        else:
+                            fw_lines.append(f"fpdt.{fn}: {raw_v}")
+                    except OSError:
+                        pass
+            else:
+                fw_lines.append("fpdt.sysfs: unavailable (needs CONFIG_ACPI_FPDT=y)")
+
+            if os.path.isfile("/sys/firmware/acpi/tables/FPDT"):
+                try:
+                    fw_lines.append(f"fpdt.table_bytes: {os.path.getsize('/sys/firmware/acpi/tables/FPDT')}")
+                except OSError:
+                    pass
+
+            for evn in ("LoaderInfo", "LoaderEntrySelected", "LoaderTimeInitUSec", "LoaderTimeExecUSec", "LoaderTimeMenuUSec"):
+                evp = os.path.join(ev_dir, f"{evn}-{loader_guid}")
+                if os.path.isfile(evp):
+                    try:
+                        with open(evp, "rb") as ef:
+                            raw_b = ef.read()
+                        val_s = raw_b[4:].decode("utf-16-le", errors="ignore").replace("\x00", "").strip() if len(raw_b) > 4 else ""
+                        if evn.endswith("USec") and val_s.isdigit():
+                            sec = int(val_s) / 1e6
+                            fw_lines.append(f"efi.{evn}: {val_s} ({sec:.3f}s)")
+                            if fw_to_kernel_s is None and evn == "LoaderTimeExecUSec" and sec > 0:
+                                fw_to_kernel_s = sec
+                        elif val_s:
+                            fw_lines.append(f"efi.{evn}: {val_s}")
+                    except OSError:
+                        pass
+
+            with open("/run/5s-boot-marks", "r", encoding="utf-8", errors="replace") as mf:
+                marks_text = mf.read()
+
             with open(os.path.join(state.logs_dir, "pre-init-timing.log"), "w", encoding="utf-8") as f:
                 f.write("=== 5s-browser pre-init timing (captured during USB export) ===\n")
                 for label, path in (
@@ -2081,9 +2133,27 @@ def refresh_local_logs(state: ProxyState) -> None:
                             f.write(f"{label}: {sf.read().strip()}\n")
                     except OSError:
                         f.write(f"{label}: unknown\n")
+                f.write("--- firmware / power-on timing (ACPI FPDT & systemd-boot) ---\n")
+                for fl in fw_lines:
+                    f.write(fl + "\n")
+                if fw_to_kernel_s is not None:
+                    f.write(f"power_on_to_kernel_s: {fw_to_kernel_s:.3f}\n")
                 f.write("--- /run/5s-boot-marks ---\n")
-                with open("/run/5s-boot-marks", "r", encoding="utf-8", errors="replace") as mf:
-                    f.write(mf.read())
+                f.write(marks_text)
+                if fw_to_kernel_s is not None:
+                    f.write("--- estimated power-on wall-clock totals ---\n")
+                    for ln in marks_text.splitlines():
+                        if "=" not in ln:
+                            continue
+                        k, v = ln.split("=", 1)
+                        try:
+                            fv = float(v.strip())
+                            if k.endswith("_uptime"):
+                                f.write(f"power_on_{k[:-7]}_s: {fw_to_kernel_s + fv:.3f}\n")
+                            elif k == "5s_init_entry_ms":
+                                f.write(f"power_on_5s_init_entry_s: {fw_to_kernel_s + fv / 1000.0:.3f}\n")
+                        except ValueError:
+                            pass
         except OSError:
             pass
 

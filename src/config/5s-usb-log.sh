@@ -115,11 +115,45 @@ capture_pre_init_timing() {
     echo "=== 5s-browser pre-init & boot gap timing ==="
     echo "captured_at_uptime: $(cat /proc/uptime 2>/dev/null || echo unknown)"
     echo "cmdline: $(cat /proc/cmdline 2>/dev/null || echo unknown)"
+    local loader_guid="4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
+    local ev_dir="/sys/firmware/efi/efivars"
     local loader_info=""
-    if [[ -r /sys/firmware/efi/efivars/LoaderInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f ]]; then
-      loader_info="$(dd if=/sys/firmware/efi/efivars/LoaderInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f bs=1 skip=4 2>/dev/null | tr -d '\0' || true)"
+    if [[ -r "$ev_dir/LoaderInfo-$loader_guid" ]]; then
+      loader_info="$(dd if="$ev_dir/LoaderInfo-$loader_guid" bs=1 skip=4 2>/dev/null | tr -d '\0' || true)"
     fi
     echo "uefi_loader: ${loader_info:-unknown}"
+    echo "--- firmware / power-on timing (ACPI FPDT & systemd-boot) ---"
+    if [[ -d /sys/firmware/acpi/fpdt/boot ]]; then
+      for fp in /sys/firmware/acpi/fpdt/boot/*; do
+        [[ -r "$fp" ]] || continue
+        local fn val
+        fn="$(basename "$fp")"
+        val="$(tr -d '[:space:]' < "$fp" 2>/dev/null || true)"
+        if [[ "$val" =~ ^[0-9]+$ && "$fn" == *_ns ]]; then
+          awk -v k="$fn" -v ns="$val" 'BEGIN { printf "fpdt.%s: %s (%.3fs)\n", k, ns, ns / 1e9 }'
+        else
+          echo "fpdt.${fn}: ${val}"
+        fi
+      done
+    else
+      echo "fpdt.sysfs: unavailable (needs CONFIG_ACPI_FPDT=y)"
+    fi
+    if [[ -r /sys/firmware/acpi/tables/FPDT ]]; then
+      local fpdt_sz
+      fpdt_sz="$(wc -c < /sys/firmware/acpi/tables/FPDT 2>/dev/null || echo 0)"
+      echo "fpdt.table_bytes: ${fpdt_sz}"
+    fi
+    for evn in LoaderEntrySelected LoaderTimeInitUSec LoaderTimeExecUSec LoaderTimeMenuUSec; do
+      if [[ -r "$ev_dir/${evn}-${loader_guid}" ]]; then
+        local evv
+        evv="$(dd if="$ev_dir/${evn}-${loader_guid}" bs=1 skip=4 2>/dev/null | tr -d '\0' || true)"
+        if [[ "$evv" =~ ^[0-9]+$ && "$evn" == *USec ]]; then
+          awk -v k="$evn" -v us="$evv" 'BEGIN { printf "efi.%s: %s (%.3fs)\n", k, us, us / 1e6 }'
+        else
+          echo "efi.${evn}: ${evv}"
+        fi
+      fi
+    done
     echo "--- /run/5s-boot-marks ---"
     if [[ -f /run/5s-boot-marks ]]; then
       cat /run/5s-boot-marks 2>/dev/null || true
