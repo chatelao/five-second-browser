@@ -3,10 +3,15 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KERNEL_VERSION="${KERNEL_VERSION:-6.1.197}"
+KERNEL_SHA256="${KERNEL_SHA256:-bd44769b914564ff33dce472b8fd265b93fa30b88d4ddbc39d4a7c9275cbab27}"
 LOCALVERSION="${LOCALVERSION:--5s-fast}"
 KERNEL_CONFIG="${KERNEL_CONFIG:-$ROOT_DIR/src/kernel/5s-fast.config}"
+FIRMWARE_DIR="${KERNEL_FIRMWARE_DIR:-$ROOT_DIR/src/kernel/firmware}"
+UCODE_REL="intel-ucode/06-3d-04"
+UCODE_PATH="$FIRMWARE_DIR/$UCODE_REL"
 WORK_DIR="${FAST_KERNEL_WORK_DIR:-$ROOT_DIR/build/fast-kernel}"
 FAST_KERNEL_CACHE_TAR="${FAST_KERNEL_CACHE_TAR:-$WORK_DIR/fast-kernel.tar.lz4}"
+CACHE_KEY_FILE="${FAST_KERNEL_CACHE_TAR}.key"
 FORCE_REBUILD="${FORCE_REBUILD:-0}"
 
 if [[ ! -f "$KERNEL_CONFIG" ]]; then
@@ -14,8 +19,21 @@ if [[ ! -f "$KERNEL_CONFIG" ]]; then
   exit 1
 fi
 
-if [[ "$FORCE_REBUILD" != "1" && -f "$FAST_KERNEL_CACHE_TAR" ]]; then
-  echo "[fast-kernel] Cache hit: $FAST_KERNEL_CACHE_TAR (set FORCE_REBUILD=1 to rebuild)"
+if [[ ! -f "$UCODE_PATH" ]]; then
+  echo "ERROR: vendored Broadwell microcode not found: $UCODE_PATH" >&2
+  exit 1
+fi
+
+BUILD_KEY="$(
+  {
+    printf 'KERNEL_VERSION=%s\nLOCALVERSION=%s\n' "$KERNEL_VERSION" "$LOCALVERSION"
+    sha256sum "$0" "$KERNEL_CONFIG" "$UCODE_PATH"
+  } | sha256sum | awk '{print $1}'
+)"
+
+if [[ "$FORCE_REBUILD" != "1" && -f "$FAST_KERNEL_CACHE_TAR" && -f "$CACHE_KEY_FILE" ]] && \
+   [[ "$(< "$CACHE_KEY_FILE")" == "$BUILD_KEY" ]]; then
+  echo "[fast-kernel] Cache hit (key=${BUILD_KEY:0:12}): $FAST_KERNEL_CACHE_TAR"
   exit 0
 fi
 
@@ -36,6 +54,17 @@ if [[ ! -f "$TARBALL_PATH" ]]; then
   mv -f "${TARBALL_PATH}.tmp" "$TARBALL_PATH"
 fi
 
+if [[ "$KERNEL_VERSION" == "6.1.197" || -n "${KERNEL_SHA256:-}" ]]; then
+  ACTUAL_SHA="$(sha256sum "$TARBALL_PATH" | awk '{print $1}')"
+  if [[ "$ACTUAL_SHA" != "$KERNEL_SHA256" ]]; then
+    echo "ERROR: SHA-256 mismatch for $TARBALL_PATH" >&2
+    echo "  expected: $KERNEL_SHA256" >&2
+    echo "  actual:   $ACTUAL_SHA" >&2
+    exit 1
+  fi
+  echo "[fast-kernel] Verified $TARBALL_NAME SHA-256 (${ACTUAL_SHA:0:12}...)."
+fi
+
 if [[ ! -f "$KSRC/Makefile" ]]; then
   echo "[fast-kernel] Extracting $TARBALL_NAME..."
   rm -rf "$KSRC"
@@ -48,21 +77,18 @@ mkdir -p "$KBUILD" "$STAGE/opt/5s-browser/boot"
 echo "[fast-kernel] Configuring linux-${KERNEL_VERSION}${LOCALVERSION} from allnoconfig + 5s-fast.config..."
 make -C "$KSRC" O="$KBUILD" allnoconfig
 KCONFIG_CONFIG="$KBUILD/.config" "$KSRC/scripts/kconfig/merge_config.sh" -m -O "$KBUILD" "$KBUILD/.config" "$KERNEL_CONFIG"
-make -C "$KSRC" O="$KBUILD" olddefconfig
 
-# Built-in early microcode (fixes TSC_DEADLINE/SRBDS on Broadwell) when the build host has it.
-UCODE_FILE="intel-ucode/06-3d-04"
-if [[ -f "/lib/firmware/$UCODE_FILE" ]]; then
-  echo "[fast-kernel] Embedding built-in microcode $UCODE_FILE"
-  "$KSRC/scripts/config" --file "$KBUILD/.config" --set-str EXTRA_FIRMWARE "$UCODE_FILE"
-  make -C "$KSRC" O="$KBUILD" olddefconfig
-else
-  echo "[fast-kernel] WARNING: /lib/firmware/$UCODE_FILE not found; building without built-in microcode" >&2
-fi
+echo "[fast-kernel] Embedding vendored early microcode $UCODE_REL from $FIRMWARE_DIR..."
+"$KSRC/scripts/config" --file "$KBUILD/.config" \
+  --set-str EXTRA_FIRMWARE "$UCODE_REL" \
+  --set-str EXTRA_FIRMWARE_DIR "$FIRMWARE_DIR"
+make -C "$KSRC" O="$KBUILD" olddefconfig
 
 REQUIRED_SYMBOLS=(
   "CONFIG_64BIT=y"
+  "CONFIG_NR_CPUS=4"
   "CONFIG_GENERIC_CPU=y"
+  "CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE=y"
   "CONFIG_EFI_STUB=y"
   "CONFIG_KERNEL_LZ4=y"
   "CONFIG_SATA_AHCI=y"
@@ -76,6 +102,7 @@ REQUIRED_SYMBOLS=(
   "CONFIG_DRM_VIRTIO_GPU=m"
   "CONFIG_IWLWIFI=m"
   "CONFIG_IWLMVM=m"
+  "CONFIG_CFG80211_CERTIFICATION_ONUS=y"
   "CONFIG_R8169=m"
   "CONFIG_VIRTIO_NET=m"
   "CONFIG_SND_HDA_INTEL=m"
@@ -89,6 +116,20 @@ REQUIRED_SYMBOLS=(
   "CONFIG_ITCO_WDT=m"
   "CONFIG_SECCOMP_FILTER=y"
   "CONFIG_USER_NS=y"
+  "CONFIG_CGROUP_SCHED=y"
+  "CONFIG_BLK_CGROUP=y"
+  "CONFIG_CGROUP_WRITEBACK=y"
+  "CONFIG_LRU_GEN=y"
+  "CONFIG_LRU_GEN_ENABLED=y"
+  "CONFIG_PSI=y"
+  "CONFIG_BPF_UNPRIV_DEFAULT_OFF=y"
+  "CONFIG_TCP_CONG_BBR=y"
+  "CONFIG_DEFAULT_BBR=y"
+  "CONFIG_NET_SCH_FQ=y"
+  "CONFIG_DEFAULT_FQ=y"
+  "CONFIG_CRYPTO_SHA1_SSSE3=y"
+  "CONFIG_CRYPTO_SHA256_SSSE3=y"
+  "CONFIG_CRYPTO_SHA512_SSSE3=y"
   "CONFIG_CRYPTO_USER_API_HASH=y"
   "CONFIG_CRYPTO_USER_API_SKCIPHER=y"
   "CONFIG_CRYPTO_CMAC=y"
@@ -97,6 +138,21 @@ REQUIRED_SYMBOLS=(
   "CONFIG_PACKET=y"
   "CONFIG_EFIVAR_FS=y"
   "CONFIG_RANDOM_TRUST_CPU=y"
+  "CONFIG_MICROCODE_INTEL=y"
+  "CONFIG_EXTRA_FIRMWARE=\"$UCODE_REL\""
+)
+
+FORBIDDEN_SYMBOLS=(
+  "CONFIG_CFG80211_REQUIRE_SIGNED_REGDB"
+  "CONFIG_CFG80211_WEXT"
+  "CONFIG_IOSCHED_BFQ"
+  "CONFIG_ATA_GENERIC"
+  "CONFIG_USB_EHCI_HCD"
+  "CONFIG_USB_EHCI_PCI"
+  "CONFIG_INTEL_MEI"
+  "CONFIG_INTEL_MEI_ME"
+  "CONFIG_MEDIA_CEC_SUPPORT"
+  "CONFIG_DRM_SIMPLEDRM"
 )
 
 MISSING_SYMS=()
@@ -105,6 +161,14 @@ for sym in "${REQUIRED_SYMBOLS[@]}"; do
     MISSING_SYMS+=("$sym")
   fi
 done
+
+ENABLED_FORBIDDEN=()
+for key in "${FORBIDDEN_SYMBOLS[@]}"; do
+  if grep -Eq "^${key}=(y|m)$" "$KBUILD/.config"; then
+    ENABLED_FORBIDDEN+=("$key")
+  fi
+done
+
 if (( ${#MISSING_SYMS[@]} > 0 )); then
   echo "ERROR: Required kernel config symbol(s) dropped after olddefconfig:" >&2
   for sym in "${MISSING_SYMS[@]}"; do
@@ -114,7 +178,15 @@ if (( ${#MISSING_SYMS[@]} > 0 )); then
   done
   exit 1
 fi
-echo "[fast-kernel] All ${#REQUIRED_SYMBOLS[@]} required config symbols verified."
+
+if (( ${#ENABLED_FORBIDDEN[@]} > 0 )); then
+  echo "ERROR: Forbidden kernel config symbol(s) enabled after olddefconfig:" >&2
+  for key in "${ENABLED_FORBIDDEN[@]}"; do
+    echo "  unexpected: $(grep -E "^${key}=" "$KBUILD/.config")" >&2
+  done
+  exit 1
+fi
+echo "[fast-kernel] All ${#REQUIRED_SYMBOLS[@]} required and ${#FORBIDDEN_SYMBOLS[@]} forbidden config assertions verified."
 
 JOBS="$(nproc)"
 echo "[fast-kernel] Compiling bzImage + modules (-j${JOBS})..."
@@ -164,9 +236,10 @@ fi
 
 BZ_BYTES="$(wc -c < "$STAGE/opt/5s-browser/boot/vmlinuz-5s-fast")"
 MOD_COUNT="$(find "$MOD_ROOT" -type f -name '*.ko*' | wc -l)"
-echo "[fast-kernel] Staging archive: $FAST_KERNEL_CACHE_TAR"
+echo "[fast-kernel] Staging archive: $FAST_KERNEL_CACHE_TAR (key=${BUILD_KEY:0:12})"
 tar --numeric-owner -I "lz4 -1" -cf "${FAST_KERNEL_CACHE_TAR}.tmp" -C "$STAGE" .
 mv -f "${FAST_KERNEL_CACHE_TAR}.tmp" "$FAST_KERNEL_CACHE_TAR"
+printf '%s\n' "$BUILD_KEY" > "$CACHE_KEY_FILE"
 
 TAR_BYTES="$(wc -c < "$FAST_KERNEL_CACHE_TAR")"
 echo "[fast-kernel] Done: bzImage=${BZ_BYTES} bytes, modules=${MOD_COUNT}, archive=${TAR_BYTES} bytes"

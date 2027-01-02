@@ -67,7 +67,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/fast-kernel
-          key: ${{ runner.os }}-fast-kernel-v1-${{ hashFiles('scripts/build_fast_kernel.sh', 'src/kernel/5s-fast.config') }}
+          key: ${{ runner.os }}-fast-kernel-v2-${{ hashFiles('scripts/build_fast_kernel.sh', 'src/kernel/5s-fast.config', 'src/kernel/firmware/**') }}
 
       - name: Install build, test, and packaging dependencies
         run: |

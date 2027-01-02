@@ -183,9 +183,14 @@ notify_proxy_online() {
   local gw="${4:-}"
   local internet_ok="${5:-true}"
   local net_error="${6:-}"
+  local mdns_async=0
   if [[ "$online" == "true" ]]; then
-    ensure_avahi_daemon
-    resolve_mdns_host "debian.local"
+    if [[ -r /etc/hosts ]] && grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+[[:space:]].*\bdebian\.local\b' /etc/hosts 2>/dev/null; then
+      mdns_async=1
+    else
+      ensure_avahi_daemon
+      resolve_mdns_host "debian.local"
+    fi
   fi
   local payload
   payload="{\"online\":${online},\"ssid\":\"$(json_escape "$ssid")\",\"ip\":\"$(json_escape "$ip")\",\"gw\":\"$(json_escape "$gw")\",\"internet_ok\":${internet_ok},\"error\":\"$(json_escape "$net_error")\"}"
@@ -193,6 +198,9 @@ notify_proxy_online() {
     if curl -fsS -m 1 -X POST "${PROXY_URL}/__5s__/net-online" \
         -H "Content-Type: application/json" \
         -d "$payload" >/dev/null 2>&1; then
+      if [[ "$mdns_async" == "1" && "$MOCK_MODE" != "1" ]]; then
+        (ensure_avahi_daemon; resolve_mdns_host "debian.local") >/dev/null 2>&1 &
+      fi
       if [[ "$MOCK_MODE" != "1" ]]; then
         sync_usb_logs >/dev/null 2>&1 &
       fi
@@ -200,6 +208,9 @@ notify_proxy_online() {
     fi
     sleep 0.02
   done
+  if [[ "$mdns_async" == "1" && "$MOCK_MODE" != "1" ]]; then
+    (ensure_avahi_daemon; resolve_mdns_host "debian.local") >/dev/null 2>&1 &
+  fi
   return 0
 }
 
@@ -220,6 +231,9 @@ parse_bool() {
 }
 
 import_external_wifi_config() {
+  if [[ "$MOCK_MODE" != "1" && -f "$STATE_DIR/wifi_configured" && ! -f "$STATE_DIR/wifi.txt" ]]; then
+    return 0
+  fi
   local wifi_file=""
   for cand in "$STATE_DIR/wifi.txt" /boot/efi/wifi.txt /boot/efi/WIFI.TXT; do
     if [[ -f "$cand" ]]; then
@@ -268,6 +282,9 @@ import_external_wifi_config() {
 
   local ext_ssid=""
   local ext_pass=""
+  local ext_static_ip=""
+  local ext_static_gw=""
+  local ext_static_dns=""
   local enable_media="true"
   local enable_discover="false"
   local enable_gmail="true"
@@ -300,6 +317,12 @@ PYEOF
       ext_ssid="${BASH_REMATCH[1]}"
     elif [[ "$line" =~ ^[[:space:]]*(PASSWORD|PSK|PASS)=(.*)$ ]]; then
       ext_pass="${BASH_REMATCH[2]}"
+    elif [[ "$line" =~ ^[[:space:]]*STATIC_IP=(.*)$ ]]; then
+      ext_static_ip="${BASH_REMATCH[1]}"
+    elif [[ "$line" =~ ^[[:space:]]*STATIC_GW=(.*)$ ]]; then
+      ext_static_gw="${BASH_REMATCH[1]}"
+    elif [[ "$line" =~ ^[[:space:]]*STATIC_DNS=(.*)$ ]]; then
+      ext_static_dns="${BASH_REMATCH[1]}"
     elif [[ "$line" =~ ^[[:space:]]*(ENABLE_MEDIA|ENABLE_JELLYFIN)=(.*)$ ]]; then
       local parsed
       parsed="$(parse_bool "${BASH_REMATCH[2]}")"
@@ -346,11 +369,20 @@ EOF
   mkdir -p "$iwd_dir"
   local psk_path="$iwd_dir/${ext_ssid}.psk"
   umask 0077
-  if [[ -n "$ext_pass" ]]; then
-    printf '[Security]\nPassphrase=%s\n\n[Settings]\nAutoConnect=true\n' "$ext_pass" > "$psk_path"
-  else
-    printf '[Settings]\nAutoConnect=true\n' > "$psk_path"
-  fi
+  {
+    if [[ -n "$ext_pass" ]]; then
+      printf '[Security]\nPassphrase=%s\n\n' "$ext_pass"
+    fi
+    printf '[Settings]\nAutoConnect=true\n'
+    if [[ -n "$ext_static_ip" && -n "$ext_static_gw" ]]; then
+      printf '\n[IPv4]\nAddress=%s\nGateway=%s\n' "$ext_static_ip" "$ext_static_gw"
+      if [[ -n "$ext_static_dns" ]]; then
+        printf 'DNS=%s\n' "$ext_static_dns"
+      else
+        printf 'DNS=1.1.1.1\n'
+      fi
+    fi
+  } > "$psk_path"
   printf '%s\n' "$ext_ssid" > "$STATE_DIR/wifi_configured"
   CACHED_SSID="$ext_ssid"
 }
@@ -516,12 +548,12 @@ wait_for_wlan_if() {
     return 0
   fi
   local found=""
-  for _ in $(seq 1 75); do
+  for _ in $(seq 1 750); do
     if found="$(detect_wlan_if)"; then
       WLAN_IF="$found"
       return 0
     fi
-    sleep 0.2
+    sleep 0.02
   done
   return 1
 }
@@ -909,7 +941,12 @@ do_boot() {
     return 0
   fi
 
-  if try_wired_ethernet; then
+  local skip_pre_wired=0
+  if [[ -f "$STATE_DIR/wifi_configured" ]] && ! grep -qi '0x1af4' /sys/bus/pci/devices/*/vendor 2>/dev/null; then
+    skip_pre_wired=1
+  fi
+
+  if [[ "$skip_pre_wired" != "1" ]] && try_wired_ethernet; then
     return 0
   fi
 

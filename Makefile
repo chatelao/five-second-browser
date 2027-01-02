@@ -1,5 +1,5 @@
 CC ?= gcc
-CFLAGS := -O2 -march=nehalem -mtune=broadwell -mmovbe -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -Wall -Wextra -Werror -pthread
+CFLAGS := -O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 -march=nehalem -mtune=broadwell -mmovbe -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma -Wall -Wextra -Werror -pthread
 BUILD_DIR := build
 BIN_DIR := $(BUILD_DIR)/bin
 DIST_DIR := dist

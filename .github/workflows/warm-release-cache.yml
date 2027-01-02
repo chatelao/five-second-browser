@@ -73,7 +73,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/fast-kernel
-          key: ${{ runner.os }}-fast-kernel-v1-${{ hashFiles('scripts/build_fast_kernel.sh', 'src/kernel/5s-fast.config') }}
+          key: ${{ runner.os }}-fast-kernel-v2-${{ hashFiles('scripts/build_fast_kernel.sh', 'src/kernel/5s-fast.config', 'src/kernel/firmware/**') }}
 
       - name: Warm runner APT cache
         if: steps.cache-apt.outputs.cache-hit != 'true' || steps.cache-rootfs.outputs.cache-hit != 'true' || steps.cache-ipxe.outputs.cache-hit != 'true' || steps.cache-fast-kernel.outputs.cache-hit != 'true'

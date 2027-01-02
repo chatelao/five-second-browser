@@ -444,7 +444,7 @@ def main() -> None:
                 st_data = json.loads(st.read().decode("utf-8"))
                 assert st_data.get("features") == {"media": False, "discover": False, "gmail": False, "youtube": True, "disc": False}, st_data
 
-            with urllib.request.urlopen(f"http://127.0.0.1:{proxy_port}/app") as resp:
+            with urllib.request.urlopen(f"http://127.0.0.1:{proxy_port}/app?noredirect=1") as resp:
                 yt_only_html = resp.read().decode("utf-8")
                 assert 'id="tab-btn-youtube"' in yt_only_html
                 assert 'id="pane-youtube" class="pane active"' in yt_only_html

@@ -377,6 +377,9 @@ run_cage_tier() {
       fi
       mkdir -p "$prof_dir" "$cache_dir"
       rm -f "$prof_dir/Singleton"* 2>/dev/null || true
+      if [ ! -f "$state_dir/profile_switch_requested" ]; then
+        rm -f "$prof_dir/Default/Sessions/Session_"* "$prof_dir/Default/Sessions/Tabs_"* 2>/dev/null || true
+      fi
       rm -f "$state_dir/profile_switch_requested"
       "$bin" "$@" "--user-data-dir=$prof_dir" "--disk-cache-dir=$cache_dir" "${proxy_url}/app" &
       cpid=$!
@@ -394,16 +397,21 @@ run_cage_tier() {
     done
   '
 
+  local extra_env=("WLR_DRM_NO_ATOMIC=1")
+  if [[ "$tier" == "wayland-vaapi-nomod" ]]; then
+    extra_env+=("WLR_DRM_NO_MODIFIERS=1")
+  fi
+
   set +e
   if [[ "$EUID" -eq 0 && -n "$RUN_UID" ]] && command -v setpriv >/dev/null 2>&1; then
-    setpriv --reuid="$RUN_UID" --regid="$RUN_GID" --init-groups \
+    env "${extra_env[@]}" setpriv --reuid="$RUN_UID" --regid="$RUN_GID" --init-groups \
       /usr/bin/cage "${cage_flags[@]}" -- /bin/sh -c "$wrapper" _ "$STATE_DIR" "$PROXY_URL" "$CHROMIUM_BIN" "${tier_flags[@]}" >"$cage_log" 2>&1 &
   else
-    /usr/bin/cage "${cage_flags[@]}" -- /bin/sh -c "$wrapper" _ "$STATE_DIR" "$PROXY_URL" "$CHROMIUM_BIN" "${tier_flags[@]}" >"$cage_log" 2>&1 &
+    env "${extra_env[@]}" /usr/bin/cage "${cage_flags[@]}" -- /bin/sh -c "$wrapper" _ "$STATE_DIR" "$PROXY_URL" "$CHROMIUM_BIN" "${tier_flags[@]}" >"$cage_log" 2>&1 &
   fi
   CAGE_PID=$!
 
-  local stall_timeout="${STALL_TIMEOUT_SEC:-25}"
+  local stall_timeout="${STALL_TIMEOUT_SEC:-10}"
   (
     # Defer USB log/debug flush until +stall_timeout; detect dead Chromium OR stalled first-app-served (dark screen)
     sleep "$stall_timeout"
@@ -413,17 +421,17 @@ run_cage_tier() {
         while IFS= read -r line; do
           log_msg "  [cage:${tier}] $line"
         done < <(tail -n 20 "$cage_log" 2>/dev/null || true)
-        dump_debug_log "25s-dead-${tier}"
+        dump_debug_log "${stall_timeout}s-dead-${tier}"
         if [[ "$tier" != "x11-software" ]]; then
           log_msg "5s-browser: watchdog: stopping tier '${tier}' to trigger fallback"
           kill "$CAGE_PID" 2>/dev/null || true
         fi
       elif [[ -f /run/5s-boot-marks && ! -f /run/5s-first-app-served ]]; then
-        log_msg "5s-browser: watchdog: /app not loaded after 25s (${tier}); last log lines:"
+        log_msg "5s-browser: watchdog: /app not loaded after ${stall_timeout}s (${tier}); last log lines:"
         while IFS= read -r line; do
           log_msg "  [cage:${tier}] $line"
         done < <(tail -n 20 "$cage_log" 2>/dev/null || true)
-        dump_debug_log "25s-stalled-${tier}"
+        dump_debug_log "${stall_timeout}s-stalled-${tier}"
         if [[ "$tier" != "x11-software" ]]; then
           log_msg "5s-browser: watchdog: killing stalled tier '${tier}' to trigger fallback"
           kill "$CAGE_PID" 2>/dev/null || true
@@ -466,10 +474,26 @@ run_cage_tier() {
 FINAL_RC=1
 if run_cage_tier "wayland-vaapi" "--ozone-platform=wayland" "--enable-features=UseOzonePlatform,VaapiVideoDecoder" "--enable-gpu-rasterization"; then
   FINAL_RC=0
+elif run_cage_tier "wayland-vaapi-nomod" "--ozone-platform=wayland" "--enable-features=UseOzonePlatform,VaapiVideoDecoder" "--enable-gpu-rasterization"; then
+  FINAL_RC=0
 elif run_cage_tier "x11-vaapi" "--ozone-platform=x11" "--enable-features=VaapiVideoDecoder"; then
   FINAL_RC=0
 elif run_cage_tier "x11-software" "--ozone-platform=x11" "--disable-gpu"; then
   FINAL_RC=0
+fi
+
+if [[ "$FINAL_RC" -ne 0 ]]; then
+  if command -v chvt >/dev/null 2>&1; then
+    chvt 1 2>/dev/null || true
+  fi
+  _last_log="/run/5s-cage-wayland-vaapi.log"
+  [[ -f "$_last_log" ]] || _last_log="$STATE_DIR/logs/cage-wayland-vaapi.log"
+  if [[ -w /dev/tty1 && -f "$_last_log" ]]; then
+    {
+      echo "=== 5s-browser: all display tiers failed (last 20 lines of $_last_log) ==="
+      tail -n 20 "$_last_log" 2>/dev/null || true
+    } > /dev/tty1 2>/dev/null || true
+  fi
 fi
 
 if [[ -n "$SEATD_PID" ]]; then

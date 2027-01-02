@@ -201,6 +201,8 @@ _sync_usb_logs_unlocked() {
       cat /etc/resolv.conf 2>&1 || true
       echo "--- /etc/hosts ---"
       cat /etc/hosts 2>&1 || true
+      echo "--- id kiosk ---"
+      id kiosk 2>&1 || true
       echo "--- devices ---"
       ls -la /dev/dri /dev/sr* /dev/input /dev/fb* 2>&1 || true
       echo "--- processes ---"

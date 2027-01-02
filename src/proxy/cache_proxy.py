@@ -2895,6 +2895,37 @@ def make_handler(state: ProxyState):
             if parsed.path == "/app":
                 qs = urllib.parse.parse_qs(parsed.query)
                 tab = qs.get("tab", [""])[0]
+                noredirect = qs.get("noredirect", [""])[0] == "1"
+                is_mock = os.environ.get("MOCK_MODE", "0") == "1"
+                if state.online and not is_mock and not tab and not noredirect:
+                    feats = state.get_features()
+                    redirect_url = ""
+                    needs_mdns = False
+                    if feats.get("media"):
+                        redirect_url = "http://debian.local:8096/web/#/home"
+                        needs_mdns = True
+                    elif feats.get("discover"):
+                        redirect_url = "http://debian.local:8095/#/discover"
+                        needs_mdns = True
+                    elif feats.get("gmail"):
+                        redirect_url = "https://mail.google.com/mail/u/0/#inbox"
+                    elif feats.get("youtube"):
+                        redirect_url = "https://www.youtube.com/feed/subscriptions"
+                    if redirect_url and needs_mdns:
+                        try:
+                            with open("/etc/hosts", "r", encoding="utf-8", errors="ignore") as hf:
+                                if "debian.local" not in hf.read():
+                                    redirect_url = ""
+                        except OSError:
+                            redirect_url = ""
+                    if redirect_url:
+                        state.mark_first_app_served()
+                        self.send_response(302)
+                        self.send_header("Location", redirect_url)
+                        self.send_header("Cache-Control", "no-store")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
                 self._send(200, "text/html; charset=utf-8", render_app_html(state, requested_tab=tab), "HIT")
                 state.mark_first_app_served()
                 return
