@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import errno
 import hashlib
 import html as html_lib
 import json
@@ -7,6 +8,7 @@ import os
 import queue
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -3025,13 +3027,16 @@ def make_handler(state: ProxyState):
             return
 
         def _send(self, code: int, ctype: str, body: bytes, cache_hdr: str | None = None):
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            if cache_hdr:
-                self.send_header("X-5S-Cache", cache_hdr)
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                if cache_hdr:
+                    self.send_header("X-5S-Cache", cache_hdr)
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                return
 
         def do_GET(self):
             parsed = urllib.parse.urlparse(self.path)
@@ -3410,6 +3415,19 @@ def make_handler(state: ProxyState):
     return Handler
 
 
+class QuietThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError)):
+            return
+        if isinstance(exc, OSError) and exc.errno in (errno.EPIPE, errno.ECONNRESET, errno.ECONNABORTED, errno.EBADF):
+            return
+        super().handle_error(request, client_address)
+
+
 def main():
     parser = argparse.ArgumentParser(description="5s-browser SQLite WAL cache proxy")
     parser.add_argument("--state-dir", default="/var/cache/5s")
@@ -3432,15 +3450,40 @@ def main():
             pass
 
     state = ProxyState(args.state_dir, online=not args.offline, ui_js=ui_js, port=args.port)
-    server = ThreadingHTTPServer((bind_host, args.port), make_handler(state))
+    server = QuietThreadingHTTPServer((bind_host, args.port), make_handler(state))
+    stop_started = threading.Event()
+
+    def _request_stop(_signum, _frame):
+        if stop_started.is_set():
+            return
+        stop_started.set()
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    for sig_name in ("SIGTERM", "SIGINT"):
+        sig = getattr(signal, sig_name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, _request_stop)
+            except (ValueError, OSError):
+                pass
+
     try:
         server.serve_forever()
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, SystemExit):
         pass
     finally:
-        state.disc_manager.stop_monitor()
-        state.disc_manager.stop()
-        server.server_close()
+        try:
+            state.disc_manager.stop_monitor()
+        except Exception:
+            pass
+        try:
+            state.disc_manager.stop()
+        except Exception:
+            pass
+        try:
+            server.server_close()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":
