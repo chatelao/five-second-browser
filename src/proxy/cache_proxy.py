@@ -2840,6 +2840,7 @@ def render_diag_html() -> bytes:
       if (delta >= 0.5) return "boot-bar-med";
       return "boot-bar-fast";
     }
+    let bootDrillExpanded = false;
     function renderBootTiming(bt) {
       const sumEl = document.getElementById("boot-summary");
       const tbody = document.getElementById("tbody-boot");
@@ -2878,13 +2879,29 @@ def render_diag_html() -> bytes:
         const gCls = g.delta_s >= 5.0 ? "err" : (g.delta_s >= 2.0 ? "warn" : "ok");
         pills.push("<span class='boot-pill'>Largest critical gap: <strong class='" + gCls + "'>+" + esc(fmtSec(g.delta_s)) + "</strong> (" + esc(g.from_label) + " &rarr; " + esc(g.to_label) + ")</span>");
       }
+      const kernelSubKeys = new Set(["kernel_acpi", "kernel_sata_link", "kernel_rootfs"]);
+      const kernelSubs = list.filter(function (m) { return kernelSubKeys.has(m.key); });
+      const mainList = list.filter(function (m) { return !kernelSubKeys.has(m.key); });
+      const hasDrill = (fwS !== null) || (kernelSubs.length > 0);
+      if (hasDrill) {
+        const btnTxt = bootDrillExpanded ? "[-] Hide Pre-Init Details" : "[+] Pre-Init Details (UEFI + Kernel)";
+        pills.push("<button type='button' id='btn-boot-drill' class='boot-pill' style='cursor:pointer;background:#1e293b;color:#93c5fd;border-color:#3b82f6;'>" + btnTxt + "</button>");
+      }
       sumEl.innerHTML = pills.join("");
+      const drillBtn = document.getElementById("btn-boot-drill");
+      if (drillBtn) {
+        drillBtn.addEventListener("click", function () {
+          bootDrillExpanded = !bootDrillExpanded;
+          renderBootTiming(bt);
+        });
+      }
 
-      const maxLinuxT = Math.max(1.0, list[list.length - 1].t_s || 1.0);
-      const offsetS = fwS !== null ? fwS : 0;
+      const activeList = bootDrillExpanded ? list : mainList;
+      const maxLinuxT = Math.max(1.0, (activeList.length ? activeList[activeList.length - 1].t_s : 1.0) || 1.0);
+      const offsetS = (bootDrillExpanded && fwS !== null) ? fwS : 0;
       const totalSpan = Math.max(1.0, offsetS + maxLinuxT);
       const rows = [];
-      if (fwS !== null) {
+      if (bootDrillExpanded && fwS !== null) {
         const ft = bt.firmware_timing || {};
         const blLoad = typeof ft["fpdt.bootloader_load_ns"] === "number"
           ? ft["fpdt.bootloader_load_ns"]
@@ -2894,8 +2911,8 @@ def render_diag_html() -> bytes:
           const ldrD = Math.max(0, fwS - blLoad);
           const ldrStart = Math.max(0, Math.min(100, (blLoad / totalSpan) * 100));
           const ldrW = Math.max(1.2, Math.min(100 - ldrStart, (ldrD / totalSpan) * 100));
-          rows.push("<tr>"
-            + "<td>UEFI BIOS POST (firmware)</td>"
+          rows.push("<tr style='background:rgba(30,41,59,0.55);'>"
+            + "<td style='padding-left:18px;'>&#8627; UEFI BIOS POST (firmware)</td>"
             + "<td><span class='phase-tag phase-kernel'>fw</span></td>"
             + "<td class='boot-num'>" + esc(fmtSec(blLoad)) + "</td>"
             + "<td class='boot-num'>-</td>"
@@ -2903,8 +2920,8 @@ def render_diag_html() -> bytes:
             + "<td class='boot-num " + (blLoad >= 2.0 ? "warn" : "") + "'>+" + esc(fmtSec(blLoad)) + "</td>"
             + "<td class='boot-bar-cell'><div class='boot-bar-track' title='ACPI FPDT'><div class='boot-bar-fill " + barClassFor(blLoad) + "' style='margin-left:0.0%;width:" + postW.toFixed(1) + "%;'></div></div></td>"
             + "</tr>");
-          rows.push("<tr>"
-            + "<td>Bootloader (systemd-boot &rarr; Kernel)</td>"
+          rows.push("<tr style='background:rgba(30,41,59,0.55);'>"
+            + "<td style='padding-left:18px;'>&#8627; Bootloader (systemd-boot &rarr; Kernel)</td>"
             + "<td><span class='phase-tag phase-kernel'>fw</span></td>"
             + "<td class='boot-num'>" + esc(fmtSec(fwS)) + "</td>"
             + "<td class='boot-num'>0.00 s</td>"
@@ -2914,8 +2931,8 @@ def render_diag_html() -> bytes:
             + "</tr>");
         } else {
           const fwW = Math.max(1.2, Math.min(100, (fwS / totalSpan) * 100));
-          rows.push("<tr>"
-            + "<td>Firmware + Bootloader &rarr; Kernel</td>"
+          rows.push("<tr style='background:rgba(30,41,59,0.55);'>"
+            + "<td style='padding-left:18px;'>&#8627; Firmware + Bootloader &rarr; Kernel</td>"
             + "<td><span class='phase-tag phase-kernel'>fw</span></td>"
             + "<td class='boot-num'>" + esc(fmtSec(fwS)) + "</td>"
             + "<td class='boot-num'>0.00 s</td>"
@@ -2925,8 +2942,9 @@ def render_diag_html() -> bytes:
             + "</tr>");
         }
       }
-      list.forEach(function (m) {
+      activeList.forEach(function (m) {
         const phase = m.phase || "bg";
+        const isSub = kernelSubKeys.has(m.key);
         const refDelta = m.crit_delta_s !== null && m.crit_delta_s !== undefined ? m.crit_delta_s : m.delta_s;
         const absEnd = offsetS + m.t_s;
         const startPct = Math.max(0, Math.min(100, ((absEnd - (refDelta || 0)) / totalSpan) * 100));
@@ -2934,8 +2952,10 @@ def render_diag_html() -> bytes:
         const dCls = refDelta >= 5.0 ? "err" : (refDelta >= 2.0 ? "warn" : "");
         const critText = (m.crit_delta_s !== null && m.crit_delta_s !== undefined) ? ("+" + fmtSec(m.crit_delta_s)) : "-";
         const poText = fwS !== null ? fmtSec(fwS + m.t_s) : "-";
-        rows.push("<tr>"
-          + "<td>" + esc(m.label) + "</td>"
+        const trStyle = isSub ? " style='background:rgba(30,41,59,0.55);'" : "";
+        const tdLabel = isSub ? ("<td style='padding-left:18px;'>&#8627; " + esc(m.label) + "</td>") : ("<td>" + esc(m.label) + "</td>");
+        rows.push("<tr" + trStyle + ">"
+          + tdLabel
           + "<td><span class='phase-tag phase-" + esc(phase) + "'>" + esc(phase) + "</span></td>"
           + "<td class='boot-num'>" + esc(poText) + "</td>"
           + "<td class='boot-num'>" + esc(fmtSec(m.t_s)) + "</td>"
