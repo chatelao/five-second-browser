@@ -591,19 +591,38 @@ class ProxyState:
             pass
         return None
 
-    def get_hw_status(self) -> dict:
-        vol = 80
-        bri = 80
-        if os.environ.get("MOCK_MODE", "0") != "1":
-            try:
-                res = subprocess.run(["amixer", "-M", "get", "Master"], capture_output=True, text=True, timeout=1.5, check=False)
-                if res.returncode != 0:
-                    res = subprocess.run(["amixer", "get", "Master"], capture_output=True, text=True, timeout=1.5, check=False)
-                m = re.search(r"\[(\d{1,3})%\]", res.stdout or "")
+    def _amixer_card_args(self) -> list[str]:
+        return ["-c", "PCH"] if os.path.exists("/proc/asound/PCH") else []
+
+    def _read_volume_state(self) -> tuple[int, bool]:
+        if os.environ.get("MOCK_MODE", "0") == "1" or not shutil.which("amixer"):
+            return getattr(self, "_mock_volume", 80), getattr(self, "_mock_muted", False)
+        card_args = self._amixer_card_args()
+        try:
+            res = subprocess.run(
+                ["amixer", "-M", *card_args, "get", "Master"],
+                capture_output=True, text=True, timeout=1.5, check=False,
+            )
+            if res.returncode != 0:
+                res = subprocess.run(
+                    ["amixer", *card_args, "get", "Master"],
+                    capture_output=True, text=True, timeout=1.5, check=False,
+                )
+            if res.returncode == 0:
+                out = res.stdout or ""
+                m = re.search(r"\[(\d{1,3})%\]", out)
                 if m:
                     vol = max(0, min(100, int(m.group(1))))
-            except Exception:
-                pass
+                    muted = "[off]" in out and "[on]" not in out
+                    return vol, muted
+        except Exception:
+            pass
+        return getattr(self, "_mock_volume", 80), getattr(self, "_mock_muted", False)
+
+    def get_hw_status(self) -> dict:
+        vol, muted = self._read_volume_state()
+        bri = 80
+        if os.environ.get("MOCK_MODE", "0") != "1":
             bl_dir = "/sys/class/backlight"
             if os.path.isdir(bl_dir):
                 try:
@@ -620,21 +639,73 @@ class ProxyState:
         return {
             "battery": self.get_battery_info(),
             "volume": vol,
+            "muted": muted,
+            "hw_vol_keys": os.environ.get("MOCK_MODE", "0") != "1" and os.path.exists("/run/5s-boot-marks"),
             "brightness": bri,
             "overlay_usage_pct": self.get_overlay_usage_pct(),
         }
 
     def set_volume(self, pct: int) -> tuple[bool, int]:
-        pct = max(0, min(100, int(pct)))
-        if os.environ.get("MOCK_MODE", "0") != "1" and shutil.which("amixer"):
-            try:
-                subprocess.run(["amixer", "-M", "-q", "sset", "Master", f"{pct}%", "unmute"], timeout=1.5, check=False)
-                if pct > 0:
+        ok, val, _ = self.adjust_volume(percent=pct)
+        return ok, val
+
+    def adjust_volume(
+        self,
+        percent: int | None = None,
+        delta: int | None = None,
+        mute: str | bool | None = None,
+    ) -> tuple[bool, int, bool]:
+        cur_vol, cur_muted = self._read_volume_state()
+        target_vol = cur_vol
+        target_muted = cur_muted
+
+        if mute == "toggle":
+            target_muted = not cur_muted
+        elif isinstance(mute, bool):
+            target_muted = mute
+
+        if percent is not None:
+            target_vol = max(0, min(100, int(percent)))
+            if mute is None:
+                target_muted = target_vol == 0
+        elif delta is not None:
+            target_vol = max(0, min(100, cur_vol + int(delta)))
+            if mute is None and (int(delta) > 0 or target_vol > 0):
+                target_muted = False
+
+        self._mock_volume = target_vol
+        self._mock_muted = target_muted
+
+        if os.environ.get("MOCK_MODE", "0") == "1" or not shutil.which("amixer"):
+            return True, target_vol, target_muted
+
+        card_args = self._amixer_card_args()
+        try:
+            if mute == "toggle" and percent is None and delta is None:
+                res = subprocess.run(
+                    ["amixer", "-M", *card_args, "-q", "sset", "Master", "toggle"],
+                    timeout=1.5, check=False,
+                )
+            else:
+                sw = "mute" if target_muted else "unmute"
+                res = subprocess.run(
+                    ["amixer", "-M", *card_args, "-q", "sset", "Master", f"{target_vol}%", sw],
+                    timeout=1.5, check=False,
+                )
+                if res.returncode == 0 and not target_muted and target_vol > 0:
                     for ctrl in ("Speaker", "Bass Speaker", "Headphone", "PCM", "Front"):
-                        subprocess.run(["amixer", "-M", "-q", "sset", ctrl, "100%", "unmute"], timeout=1.0, check=False)
-            except Exception:
-                return False, pct
-        return True, pct
+                        subprocess.run(
+                            ["amixer", "-M", *card_args, "-q", "sset", ctrl, "100%", "unmute"],
+                            timeout=1.0, check=False,
+                        )
+            if res.returncode == 0:
+                vol_now, muted_now = self._read_volume_state()
+                self._mock_volume = vol_now
+                self._mock_muted = muted_now
+                return True, vol_now, muted_now
+            return True, target_vol, target_muted
+        except Exception:
+            return False, target_vol, target_muted
 
     def set_brightness(self, pct: int) -> tuple[bool, int]:
         pct = max(5, min(100, int(pct)))
@@ -3379,11 +3450,27 @@ def make_handler(state: ProxyState):
             if self.path == "/__5s__/hw/volume":
                 try:
                     data = json.loads(raw.decode("utf-8") or "{}")
-                    pct = int(data.get("percent", 80))
                 except Exception:
+                    data = {}
+                pct = data.get("percent")
+                delta = data.get("delta")
+                mute = data.get("mute")
+                if pct is None and delta is None and mute is None:
                     pct = 80
-                ok, val = state.set_volume(pct)
-                self._send(200 if ok else 500, "application/json", json.dumps({"ok": ok, "volume": val}).encode("utf-8"))
+                try:
+                    pct_i = int(pct) if pct is not None else None
+                except Exception:
+                    pct_i = None
+                try:
+                    delta_i = int(delta) if delta is not None else None
+                except Exception:
+                    delta_i = None
+                ok, val, muted = state.adjust_volume(percent=pct_i, delta=delta_i, mute=mute)
+                self._send(
+                    200 if ok else 500,
+                    "application/json",
+                    json.dumps({"ok": ok, "volume": val, "muted": muted}).encode("utf-8"),
+                )
                 return
             if self.path == "/__5s__/hw/brightness":
                 try:

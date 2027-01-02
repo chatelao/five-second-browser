@@ -585,9 +585,15 @@ def main() -> None:
             with urllib.request.urlopen(f"http://127.0.0.1:{proxy_port}/__5s__/hw/status") as resp:
                 hw = json.loads(resp.read().decode("utf-8"))
                 assert "battery" in hw
-                assert "volume" in hw and "brightness" in hw
+                assert "volume" in hw and "muted" in hw and "brightness" in hw
             code, v_res = post_json("/__5s__/hw/volume", {"percent": 65})
-            assert code == 200 and v_res["volume"] == 65
+            assert code == 200 and v_res["volume"] == 65 and v_res["muted"] is False
+            code, v_up = post_json("/__5s__/hw/volume", {"delta": 5})
+            assert code == 200 and v_up["volume"] == 70 and v_up["muted"] is False
+            code, v_mute = post_json("/__5s__/hw/volume", {"mute": "toggle"})
+            assert code == 200 and v_mute["volume"] == 70 and v_mute["muted"] is True
+            code, v_unmute = post_json("/__5s__/hw/volume", {"mute": "toggle"})
+            assert code == 200 and v_unmute["volume"] == 70 and v_unmute["muted"] is False
             code, b_res = post_json("/__5s__/hw/brightness", {"percent": 70})
             assert code == 200 and b_res["brightness"] == 70
             code, p_res = post_json("/__5s__/hw/power", {"action": "reboot"})

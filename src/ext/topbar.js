@@ -37,9 +37,113 @@
   }
 
   let toggleFamilyOverlay = function () {};
+  let curVol = 80;
+  let curMuted = false;
+  let hwVolKeysDaemon = false;
+  let syncTopbarVolUi = function () {};
+  let volOsdTimer = null;
+  let volRefreshTimer = null;
+
+  function showVolumeOsd(vol, muted) {
+    try {
+      const root = document.fullscreenElement || document.webkitFullscreenElement || document.documentElement;
+      if (!root) return;
+      let osd = document.getElementById("fs-5s-vol-osd");
+      if (!osd) {
+        osd = document.createElement("div");
+        osd.id = "fs-5s-vol-osd";
+        osd.style.cssText = [
+          "position:fixed", "top:48px", "left:50%", "transform:translateX(-50%)",
+          "display:flex", "align-items:center", "gap:10px",
+          "padding:8px 16px", "border-radius:999px",
+          "background:rgba(15,23,42,0.92)", "color:#f8fafc",
+          "border:1px solid rgba(255,255,255,0.18)",
+          "box-shadow:0 8px 24px rgba(0,0,0,0.55)",
+          "font:600 13px/1 system-ui,-apple-system,sans-serif",
+          "z-index:2147483647", "pointer-events:none",
+          "transition:opacity 0.18s ease"
+        ].join(";");
+      }
+      if (osd.parentNode !== root) {
+        root.appendChild(osd);
+      }
+      const eff = muted ? 0 : Math.max(0, Math.min(100, Number(vol) || 0));
+      const icon = muted || eff === 0 ? "\uD83D\uDD07" : (eff < 45 ? "\uD83D\uDD09" : "\uD83D\uDD0A");
+      const label = muted ? "Muted" : (eff + "%");
+      osd.innerHTML =
+        "<span style='font-size:15px;'>" + icon + "</span>" +
+        "<div style='width:110px;height:6px;border-radius:999px;background:rgba(255,255,255,0.18);overflow:hidden;'>" +
+        "<div style='width:" + eff + "%;height:100%;background:" + (muted ? "#ef4444" : "#3b82f6") + ";border-radius:999px;'></div>" +
+        "</div>" +
+        "<span style='min-width:42px;text-align:right;font-variant-numeric:tabular-nums;'>" + label + "</span>";
+      osd.style.opacity = "1";
+      osd.style.display = "flex";
+      if (volOsdTimer) clearTimeout(volOsdTimer);
+      volOsdTimer = setTimeout(function () {
+        if (osd) osd.style.opacity = "0";
+      }, 1600);
+    } catch (_) {}
+  }
+
+  function applyHwVolume(vol, muted, showOsd) {
+    if (typeof vol === "number" && !Number.isNaN(vol)) {
+      curVol = Math.max(0, Math.min(100, Math.round(vol)));
+    }
+    if (typeof muted === "boolean") {
+      curMuted = muted;
+    }
+    syncTopbarVolUi(curVol, curMuted);
+    if (showOsd) {
+      showVolumeOsd(curVol, curMuted);
+    }
+  }
+
+  function refreshVolumeStatus(showOsd) {
+    proxyGet("/__5s__/hw/status", function (hw) {
+      if (!hw) return;
+      if (typeof hw.hw_vol_keys === "boolean") {
+        hwVolKeysDaemon = hw.hw_vol_keys;
+      }
+      applyHwVolume(hw.volume, hw.muted, !!showOsd);
+    });
+  }
+
+  function handleHardwareVolumeKey(action) {
+    if (hwVolKeysDaemon) {
+      // 5s-init already invoked amixer on the evdev key; read back exact ALSA level for OSD/slider.
+      if (volRefreshTimer) clearTimeout(volRefreshTimer);
+      volRefreshTimer = setTimeout(function () {
+        refreshVolumeStatus(true);
+      }, 65);
+      return;
+    }
+    const payload = action === "up" ? { delta: 5 } : (action === "down" ? { delta: -5 } : { mute: "toggle" });
+    proxyPost("/__5s__/hw/volume", payload, function (res) {
+      if (res && res.data && typeof res.data.volume === "number") {
+        applyHwVolume(res.data.volume, !!res.data.muted, true);
+      } else {
+        refreshVolumeStatus(true);
+      }
+    });
+  }
 
   window.addEventListener("keydown", function (e) {
-    if (e.key === "F1" || (e.altKey && e.key === "1")) {
+    if (e.key === "AudioVolumeUp" || e.code === "AudioVolumeUp" || e.code === "VolumeUp") {
+      e.preventDefault();
+      e.stopPropagation();
+      handleHardwareVolumeKey("up");
+      return;
+    } else if (e.key === "AudioVolumeDown" || e.code === "AudioVolumeDown" || e.code === "VolumeDown") {
+      e.preventDefault();
+      e.stopPropagation();
+      handleHardwareVolumeKey("down");
+      return;
+    } else if (e.key === "AudioVolumeMute" || e.code === "AudioVolumeMute" || e.code === "VolumeMute") {
+      e.preventDefault();
+      e.stopPropagation();
+      handleHardwareVolumeKey("mute");
+      return;
+    } else if (e.key === "F1" || (e.altKey && e.key === "1")) {
       e.preventDefault();
       sendSwitch("media");
     } else if (e.key === "F2" || (e.altKey && e.key === "2")) {
@@ -194,7 +298,12 @@
       ".qr-btn:hover { background: rgba(239, 68, 68, 0.3); color: #ffffff; }",
       ".pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 500; color: #4ade80; padding: 2px 8px; border-radius: 999px; background: rgba(74, 222, 128, 0.1); border: 1px solid rgba(74, 222, 128, 0.2); white-space: nowrap; }",
       ".pill.offline { color: #f87171; background: rgba(248, 113, 113, 0.1); border-color: rgba(248, 113, 113, 0.2); }",
-      ".dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }"
+      ".dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }",
+      ".vol-wrap { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 7px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.1); background: rgba(255, 255, 255, 0.04); }",
+      ".vol-btn { background: none; border: none; color: #cbd5e1; cursor: pointer; padding: 0; font-size: 13px; line-height: 1; display: inline-flex; align-items: center; }",
+      ".vol-btn:hover { color: #ffffff; }",
+      ".vol-slider { width: 68px; height: 4px; accent-color: #3b82f6; cursor: pointer; margin: 0; }",
+      ".vol-pct { color: #cbd5e1; font-size: 11px; min-width: 28px; text-align: right; font-variant-numeric: tabular-nums; }"
     ].join("\n");
 
     const bar = document.createElement("div");
@@ -305,6 +414,72 @@
       right.appendChild(ytModeBtn);
     }
 
+    const volWrap = document.createElement("div");
+    volWrap.id = "fs-5s-vol-wrap";
+    volWrap.className = "vol-wrap";
+    volWrap.title = "System Volume";
+    volWrap.innerHTML =
+      '<button id="fs-5s-top-vol-mute" type="button" class="vol-btn" title="Mute / Unmute">\uD83D\uDD0A</button>' +
+      '<input id="fs-5s-top-vol" class="vol-slider" type="range" min="0" max="100" value="' + curVol + '" aria-label="Volume" />' +
+      '<span id="fs-5s-top-vol-pct" class="vol-pct">' + curVol + '%</span>';
+    const topVolMuteBtn = volWrap.querySelector("#fs-5s-top-vol-mute");
+    const topVolSlider = volWrap.querySelector("#fs-5s-top-vol");
+    const topVolPctEl = volWrap.querySelector("#fs-5s-top-vol-pct");
+
+    syncTopbarVolUi = function (vol, muted) {
+      const eff = muted ? 0 : vol;
+      if (topVolMuteBtn) {
+        topVolMuteBtn.textContent = (muted || eff === 0) ? "\uD83D\uDD07" : (eff < 45 ? "\uD83D\uDD09" : "\uD83D\uDD0A");
+      }
+      if (topVolSlider) {
+        topVolSlider.value = String(eff);
+      }
+      if (topVolPctEl) {
+        topVolPctEl.textContent = muted ? "Mute" : (vol + "%");
+      }
+      const ovVol = overlay.querySelector("#fs-5s-vol");
+      if (ovVol) {
+        ovVol.value = String(eff);
+      }
+    };
+
+    let volInputTimer = null;
+    if (topVolMuteBtn) {
+      topVolMuteBtn.addEventListener("click", function () {
+        proxyPost("/__5s__/hw/volume", { mute: "toggle" }, function (res) {
+          if (res && res.data && typeof res.data.volume === "number") {
+            applyHwVolume(res.data.volume, !!res.data.muted, false);
+          } else {
+            refreshVolumeStatus(false);
+          }
+        });
+      });
+    }
+    if (topVolSlider) {
+      topVolSlider.addEventListener("input", function () {
+        const v = Number(topVolSlider.value);
+        applyHwVolume(v, v === 0, false);
+        if (volInputTimer) clearTimeout(volInputTimer);
+        volInputTimer = setTimeout(function () {
+          proxyPost("/__5s__/hw/volume", { percent: v }, function (res) {
+            if (res && res.data && typeof res.data.volume === "number") {
+              applyHwVolume(res.data.volume, !!res.data.muted, false);
+            }
+          });
+        }, 70);
+      });
+      topVolSlider.addEventListener("change", function () {
+        if (volInputTimer) clearTimeout(volInputTimer);
+        const v = Number(topVolSlider.value);
+        proxyPost("/__5s__/hw/volume", { percent: v }, function (res) {
+          if (res && res.data && typeof res.data.volume === "number") {
+            applyHwVolume(res.data.volume, !!res.data.muted, false);
+          }
+        });
+      });
+    }
+
+    right.appendChild(volWrap);
     right.appendChild(profBtn);
     right.appendChild(batEl);
     right.appendChild(wifiEl);
@@ -558,6 +733,8 @@
     setInterval(updateClock, 1000);
     refreshStatus();
     setInterval(refreshStatus, 3000);
+    refreshVolumeStatus(false);
+    setInterval(function () { refreshVolumeStatus(false); }, 15000);
   }
 
   function initJellyfinGuestAutoLogin() {

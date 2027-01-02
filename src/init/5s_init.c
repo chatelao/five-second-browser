@@ -677,13 +677,57 @@ static int check_battery_critical(void) {
 #define BIT_WORD(nr) ((nr) / (sizeof(unsigned long) * 8))
 #define BIT_MASK(nr) (1UL << ((nr) % (sizeof(unsigned long) * 8)))
 
-static int has_power_key(int fd) {
+static int has_handled_key(int fd) {
     unsigned long evbits[2] = {0};
     unsigned long keybits[(KEY_MAX / (sizeof(unsigned long) * 8)) + 1] = {0};
     if (ioctl(fd, EVIOCGBIT(0, sizeof(evbits)), evbits) < 0) return 0;
     if (!(evbits[BIT_WORD(EV_KEY)] & BIT_MASK(EV_KEY))) return 0;
     if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keybits)), keybits) < 0) return 0;
-    return (keybits[BIT_WORD(KEY_POWER)] & BIT_MASK(KEY_POWER)) != 0;
+    return ((keybits[BIT_WORD(KEY_POWER)] & BIT_MASK(KEY_POWER)) != 0) ||
+           ((keybits[BIT_WORD(KEY_VOLUMEUP)] & BIT_MASK(KEY_VOLUMEUP)) != 0) ||
+           ((keybits[BIT_WORD(KEY_VOLUMEDOWN)] & BIT_MASK(KEY_VOLUMEDOWN)) != 0) ||
+           ((keybits[BIT_WORD(KEY_MUTE)] & BIT_MASK(KEY_MUTE)) != 0);
+}
+
+static void handle_volume_key(unsigned short code) {
+    if (access("/usr/bin/amixer", X_OK) != 0) return;
+    int has_pch = (access("/proc/asound/PCH", F_OK) == 0);
+    pid_t pid = fork();
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        if (has_pch) {
+            if (code == KEY_VOLUMEUP) {
+                char *argv[] = {"/usr/bin/amixer", "-M", "-c", "PCH", "-q", "sset", "Master", "5%+", "unmute", NULL};
+                execv(argv[0], argv);
+            } else if (code == KEY_VOLUMEDOWN) {
+                char *argv[] = {"/usr/bin/amixer", "-M", "-c", "PCH", "-q", "sset", "Master", "5%-", "unmute", NULL};
+                execv(argv[0], argv);
+            } else if (code == KEY_MUTE) {
+                char *argv[] = {"/usr/bin/amixer", "-M", "-c", "PCH", "-q", "sset", "Master", "toggle", NULL};
+                execv(argv[0], argv);
+            }
+        } else {
+            if (code == KEY_VOLUMEUP) {
+                char *argv[] = {"/usr/bin/amixer", "-M", "-q", "sset", "Master", "5%+", "unmute", NULL};
+                execv(argv[0], argv);
+            } else if (code == KEY_VOLUMEDOWN) {
+                char *argv[] = {"/usr/bin/amixer", "-M", "-q", "sset", "Master", "5%-", "unmute", NULL};
+                execv(argv[0], argv);
+            } else if (code == KEY_MUTE) {
+                char *argv[] = {"/usr/bin/amixer", "-M", "-q", "sset", "Master", "toggle", NULL};
+                execv(argv[0], argv);
+            }
+        }
+        _exit(127);
+    } else if (pid > 0) {
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    }
 }
 
 static void scan_power_buttons(struct pollfd *fds, dev_t *rdevs, nfds_t *nfds, nfds_t max_fds) {
@@ -707,7 +751,7 @@ static void scan_power_buttons(struct pollfd *fds, dev_t *rdevs, nfds_t *nfds, n
         if (already_open) continue;
         int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd >= 0) {
-            if (has_power_key(fd)) {
+            if (has_handled_key(fd)) {
                 fds[*nfds].fd = fd;
                 fds[*nfds].events = POLLIN;
                 fds[*nfds].revents = 0;
@@ -724,8 +768,8 @@ static void scan_power_buttons(struct pollfd *fds, dev_t *rdevs, nfds_t *nfds, n
 static void *power_button_thread(void *arg) {
     (void)arg;
     /* Slot 0 is reserved for g_shutdown_efd for instant shutdown wakeup (<1 ms). */
-    struct pollfd fds[17];
-    dev_t rdevs[17];
+    struct pollfd fds[25];
+    dev_t rdevs[25];
     nfds_t nfds = 0;
     struct timespec last_scan = {0, 0};
 
@@ -741,7 +785,7 @@ static void *power_button_thread(void *arg) {
         struct timespec now = {0, 0};
         clock_gettime(CLOCK_MONOTONIC, &now);
         if (last_scan.tv_sec == 0 || (now.tv_sec - last_scan.tv_sec) >= 2) {
-            scan_power_buttons(fds, rdevs, &nfds, 17);
+            scan_power_buttons(fds, rdevs, &nfds, 25);
             last_scan = now;
         }
         int rc = poll(fds, nfds, 2000);
@@ -766,6 +810,12 @@ static void *power_button_thread(void *arg) {
                         if (ev.type == EV_KEY && ev.code == KEY_POWER && ev.value == 1) {
                             log_boot("5s-init: KEY_POWER pressed, initiating clean shutdown");
                             request_shutdown();
+                        } else if (ev.type == EV_KEY &&
+                                   (ev.code == KEY_VOLUMEUP || ev.code == KEY_VOLUMEDOWN) &&
+                                   (ev.value == 1 || ev.value == 2)) {
+                            handle_volume_key(ev.code);
+                        } else if (ev.type == EV_KEY && ev.code == KEY_MUTE && ev.value == 1) {
+                            handle_volume_key(ev.code);
                         }
                     }
                 }
