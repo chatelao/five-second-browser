@@ -103,7 +103,7 @@ BASE_CHROMIUM_FLAGS=(
   "--no-service-autorun"
   "--disable-renderer-backgrounding"
   "--disable-backgrounding-occluded-windows"
-  "--disable-features=Vulkan,Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider"
+  "--disable-features=Vulkan,Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,BackForwardCache,SpareRendererForSitePerProcess"
 )
 
 if [[ -n "$EXT_DIR" ]]; then
@@ -397,10 +397,7 @@ run_cage_tier() {
     done
   '
 
-  local extra_env=("WLR_DRM_NO_ATOMIC=1")
-  if [[ "$tier" == "wayland-vaapi-nomod" ]]; then
-    extra_env+=("WLR_DRM_NO_MODIFIERS=1")
-  fi
+  local extra_env=("WLR_DRM_NO_ATOMIC=1" "WLR_DRM_NO_MODIFIERS=1")
 
   set +e
   if [[ "$EUID" -eq 0 && -n "$RUN_UID" ]] && command -v setpriv >/dev/null 2>&1; then
@@ -473,8 +470,6 @@ run_cage_tier() {
 
 FINAL_RC=1
 if run_cage_tier "wayland-vaapi" "--ozone-platform=wayland" "--enable-features=UseOzonePlatform,VaapiVideoDecoder" "--enable-gpu-rasterization"; then
-  FINAL_RC=0
-elif run_cage_tier "wayland-vaapi-nomod" "--ozone-platform=wayland" "--enable-features=UseOzonePlatform,VaapiVideoDecoder" "--enable-gpu-rasterization"; then
   FINAL_RC=0
 elif run_cage_tier "x11-vaapi" "--ozone-platform=x11" "--enable-features=VaapiVideoDecoder"; then
   FINAL_RC=0

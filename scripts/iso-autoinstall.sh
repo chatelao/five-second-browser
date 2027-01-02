@@ -67,15 +67,23 @@ fi
 
 TARGET_DISK="${TARGET_DISK:-}"
 if [[ -z "$TARGET_DISK" ]]; then
-  while read -r dev type; do
+  udevadm settle --timeout=5 2>/dev/null || true
+  FALLBACK_DISK=""
+  while read -r dev type rm_flag; do
     [[ "$type" == "disk" ]] || continue
     [[ "$dev" == /dev/loop* || "$dev" == /dev/ram* || "$dev" == /dev/zram* || "$dev" == /dev/sr* ]] && continue
     if [[ -n "$LIVE_DISK" && "$dev" == "$LIVE_DISK" ]]; then
       continue
     fi
-    TARGET_DISK="$dev"
-    break
-  done < <(lsblk -dpno NAME,TYPE 2>/dev/null || true)
+    if [[ "$rm_flag" == "0" ]]; then
+      TARGET_DISK="$dev"
+      break
+    fi
+    [[ -z "$FALLBACK_DISK" ]] && FALLBACK_DISK="$dev"
+  done < <(lsblk -dpno NAME,TYPE,RM 2>/dev/null || true)
+  if [[ -z "$TARGET_DISK" && -n "$FALLBACK_DISK" ]]; then
+    TARGET_DISK="$FALLBACK_DISK"
+  fi
 fi
 
 echo "Live medium: ${LIVE_DISK:-unknown} (${SQUASHFS_PATH})"
@@ -313,7 +321,7 @@ cat > "$MOUNT_TARGET/boot/efi/loader/entries/5s-browser-stock.conf" <<'EOF'
 title 5s-browser (Stock Debian Kernel Fallback)
 linux /vmlinuz
 initrd /initrd.img
-options root=LABEL=5s-root ro quiet loglevel=3 log_buf_len=4M rd.udev.log_level=3 mitigations=off initcall_blacklist=crb_acpi_driver_init usb-storage.delay_use=0 i915.fastboot=1 vt.global_cursor_default=0 random.trust_cpu=on modprobe.blacklist=r8169,btusb,bluetooth,uvcvideo,pcspkr,hp_accel,lis3lv02d,i2c_i801,at24,intel_rapl_common,intel_rapl_msr,hp_wmi init=/opt/5s-browser/bin/5s-init
+options root=LABEL=5s-root ro quiet loglevel=3 log_buf_len=4M rd.udev.log_level=3 mitigations=off initcall_blacklist=crb_acpi_driver_init usb-storage.delay_use=0 i915.fastboot=1 vt.global_cursor_default=0 iwlwifi.enable_ini=0 random.trust_cpu=on modprobe.blacklist=r8169,btusb,bluetooth,uvcvideo,pcspkr,hp_accel,lis3lv02d,i2c_i801,at24,intel_rapl_common,intel_rapl_msr,hp_wmi init=/opt/5s-browser/bin/5s-init
 EOF
 
 ROOT_PARTUUID=""
@@ -327,11 +335,15 @@ if [[ -f "$MOUNT_TARGET/opt/5s-browser/boot/vmlinuz-5s-fast" && -n "$ROOT_PARTUU
   cat > "$MOUNT_TARGET/boot/efi/loader/entries/5s-browser.conf" <<EOF
 title 5s-browser (SSD Fast Zero-Initramfs Kernel)
 linux /vmlinuz-fast
-options root=PARTUUID=${ROOT_PARTUUID} rw rootwait quiet loglevel=3 log_buf_len=4M mitigations=off usb-storage.delay_use=0 i915.fastboot=1 vt.global_cursor_default=0 random.trust_cpu=on modprobe.blacklist=r8169,btusb,bluetooth,uvcvideo,pcspkr,hp_accel,lis3lv02d,i2c_i801,at24,intel_rapl_common,intel_rapl_msr,hp_wmi init=/opt/5s-browser/bin/5s-init
+options root=PARTUUID=${ROOT_PARTUUID} rw rootwait quiet loglevel=3 log_buf_len=4M mitigations=off usb-storage.delay_use=0 i915.fastboot=1 vt.global_cursor_default=0 iwlwifi.enable_ini=0 random.trust_cpu=on modprobe.blacklist=r8169,btusb,bluetooth,uvcvideo,pcspkr,hp_accel,lis3lv02d,i2c_i801,at24,intel_rapl_common,intel_rapl_msr,hp_wmi init=/opt/5s-browser/bin/5s-init
 EOF
 else
   cp -f "$MOUNT_TARGET/boot/efi/loader/entries/5s-browser-stock.conf" \
         "$MOUNT_TARGET/boot/efi/loader/entries/5s-browser.conf"
+fi
+
+if [[ -d /sys/firmware/efi/efivars ]] && command -v efibootmgr >/dev/null 2>&1; then
+  efibootmgr -c -d "$TARGET_DISK" -p 1 -L "5s-browser" -l '\EFI\BOOT\BOOTX64.EFI' >/dev/null 2>&1 || true
 fi
 
 umount "$MOUNT_TARGET/sys" "$MOUNT_TARGET/proc" "$MOUNT_TARGET/dev" "$MOUNT_TARGET/boot/efi" "$MOUNT_TARGET"
@@ -339,4 +351,4 @@ sync
 
 echo "Installation complete! Remove the USB stick and rebooting into 5s-browser..."
 sleep 3
-reboot -f
+reboot || reboot -f

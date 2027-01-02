@@ -140,7 +140,7 @@ GRUB_TIMEOUT_STYLE=hidden
 GRUB_RECORDFAIL_TIMEOUT=0
 GRUB_DISABLE_OS_PROBER=true
 GRUB_DISABLE_LINUX_UUID=true
-GRUB_CMDLINE_LINUX_DEFAULT="rootwait quiet loglevel=3 log_buf_len=4M rd.udev.log_level=3 mitigations=off initcall_blacklist=crb_acpi_driver_init usb-storage.delay_use=0 i915.fastboot=1 vt.global_cursor_default=0 libata.force=1.00:disable random.trust_cpu=on modprobe.blacklist=r8169,ahci,btusb,bluetooth,uvcvideo,pcspkr,hp_accel,lis3lv02d,i2c_i801,at24,intel_rapl_common,intel_rapl_msr,hp_wmi init=/opt/5s-browser/bin/5s-init"
+GRUB_CMDLINE_LINUX_DEFAULT="rootwait quiet loglevel=3 log_buf_len=4M rd.udev.log_level=3 mitigations=off initcall_blacklist=crb_acpi_driver_init usb-storage.delay_use=0 i915.fastboot=1 iwlwifi.enable_ini=0 vt.global_cursor_default=0 libata.force=1.00:disable random.trust_cpu=on modprobe.blacklist=r8169,ahci,btusb,bluetooth,uvcvideo,pcspkr,hp_accel,lis3lv02d,i2c_i801,at24,intel_rapl_common,intel_rapl_msr,hp_wmi init=/opt/5s-browser/bin/5s-init"
 EOF
 
 mkdir -p "$STAGE_ROOTFS/etc/modprobe.d"
@@ -396,7 +396,7 @@ cat > "$MNT_DIR/boot/efi/loader/entries/5s-browser.conf" <<'EOF'
 title 5s-browser (USB Direct UEFI)
 linux /vmlinuz
 initrd /initrd.img
-options root=LABEL=5s-usb-root ro rootwait quiet loglevel=3 log_buf_len=4M rd.udev.log_level=3 mitigations=off initcall_blacklist=crb_acpi_driver_init usb-storage.delay_use=0 i915.fastboot=1 vt.global_cursor_default=0 libata.force=1.00:disable random.trust_cpu=on modprobe.blacklist=r8169,ahci,btusb,bluetooth,uvcvideo,pcspkr,hp_accel,lis3lv02d,i2c_i801,at24,intel_rapl_common,intel_rapl_msr,hp_wmi init=/opt/5s-browser/bin/5s-init
+options root=LABEL=5s-usb-root ro rootwait quiet loglevel=3 log_buf_len=4M rd.udev.log_level=3 mitigations=off initcall_blacklist=crb_acpi_driver_init usb-storage.delay_use=0 i915.fastboot=1 iwlwifi.enable_ini=0 vt.global_cursor_default=0 libata.force=1.00:disable random.trust_cpu=on modprobe.blacklist=r8169,ahci,btusb,bluetooth,uvcvideo,pcspkr,hp_accel,lis3lv02d,i2c_i801,at24,intel_rapl_common,intel_rapl_msr,hp_wmi init=/opt/5s-browser/bin/5s-init
 EOF
 
 sync

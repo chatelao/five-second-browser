@@ -1628,7 +1628,7 @@ def read_firmware_boot_timing(
                     sec = int(raw_v) / 1e9
                     lines.append(f"fpdt.{fn}: {raw_v} ({sec:.3f}s)")
                     values[f"fpdt.{fn}"] = round(sec, 4)
-                    if fn == "exit_boot_services_exit_ns" and sec > 0:
+                    if fn in ("exitbootservice_end_ns", "exit_boot_services_exit_ns") and sec > 0:
                         fw_to_kernel_s = sec
                         fw_source = "ACPI FPDT"
                 else:

@@ -313,7 +313,7 @@ echo Fetching vmlinuz, initrd.img, and rootfs.squashfs from:
 echo   ${base}
 
 imgfree
-kernel ${base}/5s-browser-netboot-vmlinuz initrd=5s-browser-netboot-initrd.img initrd=rootfs.squashfs boot=5snet 5s_netboot=1 ro quiet loglevel=3 log_buf_len=4M rd.udev.log_level=3 mitigations=off initcall_blacklist=crb_acpi_driver_init usb-storage.delay_use=0 i915.fastboot=1 vt.global_cursor_default=0 libata.force=1.00:disable random.trust_cpu=on modprobe.blacklist=r8169,ahci,btusb,bluetooth,uvcvideo,pcspkr,hp_accel,lis3lv02d,i2c_i801,at24,intel_rapl_common,intel_rapl_msr,hp_wmi init=/opt/5s-browser/bin/5s-init
+kernel ${base}/5s-browser-netboot-vmlinuz initrd=5s-browser-netboot-initrd.img initrd=rootfs.squashfs boot=5snet 5s_netboot=1 ro quiet loglevel=3 log_buf_len=4M rd.udev.log_level=3 mitigations=off initcall_blacklist=crb_acpi_driver_init usb-storage.delay_use=0 i915.fastboot=1 iwlwifi.enable_ini=0 vt.global_cursor_default=0 libata.force=1.00:disable random.trust_cpu=on modprobe.blacklist=r8169,ahci,btusb,bluetooth,uvcvideo,pcspkr,hp_accel,lis3lv02d,i2c_i801,at24,intel_rapl_common,intel_rapl_msr,hp_wmi init=/opt/5s-browser/bin/5s-init
 initrd --name 5s-browser-netboot-initrd.img ${base}/5s-browser-netboot-initrd.img
 initrd --name rootfs.squashfs ${base}/5s-browser-netboot-rootfs.squashfs
 boot

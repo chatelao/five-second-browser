@@ -176,6 +176,23 @@ json_escape() {
   printf '%s' "$s"
 }
 
+prewarm_jellyfin_background() {
+  if [[ "$MOCK_MODE" == "1" ]] || ! command -v curl >/dev/null 2>&1; then
+    return 0
+  fi
+  (
+    local info_m index_m
+    info_m="$(curl -fsS -o /dev/null -m 3 \
+      -w 'dns=%{time_namelookup}s tcp=%{time_connect}s ttfb=%{time_starttransfer}s total=%{time_total}s code=%{http_code}' \
+      "http://debian.local:8096/System/Info/Public" 2>/dev/null || echo "failed")"
+    usb_log "network" "jellyfin prewarm (/System/Info/Public): ${info_m}"
+    index_m="$(curl -fsS -o /dev/null -m 3 \
+      -w 'dns=%{time_namelookup}s tcp=%{time_connect}s ttfb=%{time_starttransfer}s total=%{time_total}s code=%{http_code}' \
+      "http://debian.local:8096/web/index.html" 2>/dev/null || echo "failed")"
+    usb_log "network" "jellyfin prewarm (/web/index.html): ${index_m}"
+  ) >/dev/null 2>&1 &
+}
+
 notify_proxy_online() {
   local online="${1:-true}"
   local ssid="${2:-}"
@@ -198,6 +215,9 @@ notify_proxy_online() {
     if curl -fsS -m 1 -X POST "${PROXY_URL}/__5s__/net-online" \
         -H "Content-Type: application/json" \
         -d "$payload" >/dev/null 2>&1; then
+      if [[ "$online" == "true" && "$MOCK_MODE" != "1" ]]; then
+        prewarm_jellyfin_background
+      fi
       if [[ "$mdns_async" == "1" && "$MOCK_MODE" != "1" ]]; then
         (ensure_avahi_daemon; resolve_mdns_host "debian.local") >/dev/null 2>&1 &
       fi
