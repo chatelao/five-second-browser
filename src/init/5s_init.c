@@ -470,7 +470,6 @@ static void setup_pid1_mounts(void) {
     mkdir("/run/dbus", 0755);
     mkdir("/var/lib/dbus", 0755);
     start_system_dbus_early();
-    spawn_early_modprobe_async();
 }
 
 static pid_t spawn_udevd_early_async(void) {
@@ -951,10 +950,13 @@ int main(int argc, char **argv) {
     if (access(frame_path, R_OK) == 0 && access(splash_bin, X_OK) == 0) {
         char *splash_argv[] = {splash_bin, "--restore", frame_path, NULL};
         if (getpid() == 1 && !test_mode && getenv("FB_DEVICE") == NULL) {
-            (void)spawn_pinned(-1, -1, -5, splash_bin, splash_argv);
+            (void)run_sync_cmd_timeout(splash_bin, splash_argv, 1000);
         } else {
             (void)run_sync_cmd(splash_bin, splash_argv);
         }
+    }
+    if (getpid() == 1 && !test_mode) {
+        spawn_early_modprobe_async();
     }
 
     /* Step 2: Prepare Track B binaries (isolated to Core 1: CPUs 1, 3) */

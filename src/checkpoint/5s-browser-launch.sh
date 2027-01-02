@@ -60,7 +60,7 @@ fi
 PROXY_READY="async"
 log_msg "5s-browser: proxy_ready=${PROXY_READY}, preparing Wayland & DRM..."
 
-if [[ ! -e /dev/dri/card0 && ! -e /dev/dri/card1 ]] && command -v modprobe >/dev/null 2>&1; then
+if [[ ! -e /dev/dri/card0 && ! -e /dev/dri/card1 && ! -e /sys/module/i915 ]] && command -v modprobe >/dev/null 2>&1; then
   modprobe i915 >/dev/null 2>&1 &
 fi
 
@@ -253,7 +253,7 @@ fi
 
 if [[ ! -e /dev/dri/card0 && ! -e /dev/dri/card1 ]] && command -v modprobe >/dev/null 2>&1; then
   log_msg "5s-browser: waiting for i915 (loaded early by 5s-init)..."
-  for _ in $(seq 1 15); do
+  for _ in $(seq 1 25); do
     [[ -e /dev/dri/card0 || -e /dev/dri/card1 ]] && break
     sleep 0.02
   done
@@ -269,6 +269,16 @@ for _ in $(seq 1 200); do
   fi
   sleep 0.05
 done
+
+# Wait for i915drmfb (/dev/fb0) and fbcon console switch to finish before Cage claims VT1.
+if [[ -e /sys/module/i915 ]]; then
+  for _ in $(seq 1 50); do
+    if [[ ( ! -r /sys/module/i915/initstate || "$(< /sys/module/i915/initstate)" == "live" ) && -e /dev/fb0 ]]; then
+      break
+    fi
+    sleep 0.02
+  done
+fi
 
 # Mesa/libEGL opens /dev/dri/renderD* directly inside the kiosk process (not via seatd).
 # If udev created renderD* as root:render 0660 before/without kiosk having render access,
