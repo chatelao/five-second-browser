@@ -101,9 +101,13 @@ BASE_CHROMIUM_FLAGS=(
   "--no-pings"
   "--disable-speech-api"
   "--no-service-autorun"
+  "--disable-hang-monitor"
+  "--disable-ipc-flooding-protection"
+  "--disable-prompt-on-repost"
+  "--metrics-recording-only"
   "--disable-renderer-backgrounding"
   "--disable-backgrounding-occluded-windows"
-  "--disable-features=Vulkan,Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,BackForwardCache,SpareRendererForSitePerProcess"
+  "--disable-features=Vulkan,Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,BackForwardCache,SpareRendererForSitePerProcess,CalculateNativeWinOcclusion,AutofillServerCommunication,CertificateTransparencyComponentUpdater"
 )
 
 if [[ -n "$EXT_DIR" ]]; then
@@ -381,9 +385,20 @@ run_cage_tier() {
         rm -f "$prof_dir/Default/Sessions/Session_"* "$prof_dir/Default/Sessions/Tabs_"* 2>/dev/null || true
       fi
       rm -f "$state_dir/profile_switch_requested"
+      if [ -r /proc/uptime ] && [ -w /run/5s-boot-marks ]; then
+        read -r _cup _ < /proc/uptime || _cup="0.00"
+        echo "chromium_exec_uptime=${_cup}" >> /run/5s-boot-marks 2>/dev/null || true
+      fi
       "$bin" "$@" "--user-data-dir=$prof_dir" "--disk-cache-dir=$cache_dir" "${proxy_url}/app" &
       cpid=$!
       echo "$cpid" > "$state_dir/chromium_pid"
+      (
+        sleep 4
+        http_kb=$(du -sk "$cache_dir" 2>/dev/null | awk '{print $1}' || echo 0)
+        code_kb=$(du -sk "$prof_dir/Default/Code Cache" 2>/dev/null | awk '{print $1}' || echo 0)
+        code_n=$(find "$prof_dir/Default/Code Cache" -type f 2>/dev/null | wc -l || echo 0)
+        echo "5s-browser: chromium cache stats: http_cache=${http_kb}KB code_cache=${code_kb}KB (${code_n} files)" >> "$state_dir/logs/apps.log" 2>/dev/null || true
+      ) >/dev/null 2>&1 &
       wait "$cpid"
       rc=$?
       rm -f "$state_dir/chromium_pid"

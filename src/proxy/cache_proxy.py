@@ -1598,6 +1598,7 @@ _BOOT_MARK_LABELS: dict[str, tuple[str, str]] = {
     "initramfs_overlay_done_uptime": ("OverlayFS mount done", "kernel"),
     "5s_init_entry_ms": ("5s-init started (PID 1)", "init"),
     "proxy_ready_uptime": ("cache_proxy.py ready", "init"),
+    "chromium_exec_uptime": ("Chromium process exec", "ui"),
     "first_app_served_uptime": ("First /app served to Chromium", "ui"),
     "ext_worker_ready_uptime": ("Extension worker started", "ui"),
     "app_page_loaded_uptime": ("/app page loaded in Chromium", "ui"),
@@ -1883,6 +1884,34 @@ def collect_boot_timing(state: ProxyState) -> dict:
             if used_tl:
                 sources_used.append("boot-timeline.log")
         except OSError:
+            pass
+
+    if os.environ.get("MOCK_MODE", "0") != "1" and "5s_init_entry" in milestones:
+        try:
+            dres = subprocess.run(["dmesg"], capture_output=True, text=True, timeout=1.5, check=False)
+            if dres.returncode == 0 and dres.stdout:
+                used_dmesg = False
+                init_t = milestones["5s_init_entry"]["t_s"]
+                for dln in dres.stdout.splitlines():
+                    dm = re.match(r"^\[\s*([0-9]+\.[0-9]+)\]\s+(.*)$", dln)
+                    if not dm:
+                        continue
+                    dt = float(dm.group(1))
+                    if dt > init_t + 0.05:
+                        break
+                    dmsg = dm.group(2)
+                    if "ACPI: Interpreter enabled" in dmsg:
+                        _add_milestone(milestones, "kernel_acpi", "Kernel ACPI initialized", dt, "kernel", "dmesg")
+                        used_dmesg = True
+                    elif "SATA link up" in dmsg:
+                        _add_milestone(milestones, "kernel_sata_link", "SATA SSD link up", dt, "kernel", "dmesg")
+                        used_dmesg = True
+                    elif "VFS: Mounted root" in dmsg:
+                        _add_milestone(milestones, "kernel_rootfs", "Rootfs mounted", dt, "kernel", "dmesg")
+                        used_dmesg = True
+                if used_dmesg:
+                    sources_used.append("dmesg")
+        except Exception:
             pass
 
     ordered = sorted(milestones.values(), key=lambda x: (x["t_s"], x["key"]))
@@ -2851,16 +2880,61 @@ def render_diag_html() -> bytes:
       }
       sumEl.innerHTML = pills.join("");
 
-      const maxT = Math.max(1.0, list[list.length - 1].t_s || 1.0);
-      tbody.innerHTML = list.map(function (m) {
+      const maxLinuxT = Math.max(1.0, list[list.length - 1].t_s || 1.0);
+      const offsetS = fwS !== null ? fwS : 0;
+      const totalSpan = Math.max(1.0, offsetS + maxLinuxT);
+      const rows = [];
+      if (fwS !== null) {
+        const ft = bt.firmware_timing || {};
+        const blLoad = typeof ft["fpdt.bootloader_load_ns"] === "number"
+          ? ft["fpdt.bootloader_load_ns"]
+          : (typeof ft["efi.LoaderTimeInitUSec"] === "number" ? ft["efi.LoaderTimeInitUSec"] : null);
+        if (blLoad !== null && blLoad > 0 && blLoad < fwS) {
+          const postW = Math.max(1.2, Math.min(100, (blLoad / totalSpan) * 100));
+          const ldrD = Math.max(0, fwS - blLoad);
+          const ldrStart = Math.max(0, Math.min(100, (blLoad / totalSpan) * 100));
+          const ldrW = Math.max(1.2, Math.min(100 - ldrStart, (ldrD / totalSpan) * 100));
+          rows.push("<tr>"
+            + "<td>UEFI BIOS POST (firmware)</td>"
+            + "<td><span class='phase-tag phase-kernel'>fw</span></td>"
+            + "<td class='boot-num'>" + esc(fmtSec(blLoad)) + "</td>"
+            + "<td class='boot-num'>-</td>"
+            + "<td class='boot-num'>+" + esc(fmtSec(blLoad)) + "</td>"
+            + "<td class='boot-num " + (blLoad >= 2.0 ? "warn" : "") + "'>+" + esc(fmtSec(blLoad)) + "</td>"
+            + "<td class='boot-bar-cell'><div class='boot-bar-track' title='ACPI FPDT'><div class='boot-bar-fill " + barClassFor(blLoad) + "' style='margin-left:0.0%;width:" + postW.toFixed(1) + "%;'></div></div></td>"
+            + "</tr>");
+          rows.push("<tr>"
+            + "<td>Bootloader (systemd-boot &rarr; Kernel)</td>"
+            + "<td><span class='phase-tag phase-kernel'>fw</span></td>"
+            + "<td class='boot-num'>" + esc(fmtSec(fwS)) + "</td>"
+            + "<td class='boot-num'>0.00 s</td>"
+            + "<td class='boot-num'>+" + esc(fmtSec(ldrD)) + "</td>"
+            + "<td class='boot-num'>+" + esc(fmtSec(ldrD)) + "</td>"
+            + "<td class='boot-bar-cell'><div class='boot-bar-track' title='ACPI FPDT'><div class='boot-bar-fill " + barClassFor(ldrD) + "' style='margin-left:" + ldrStart.toFixed(1) + "%;width:" + ldrW.toFixed(1) + "%;'></div></div></td>"
+            + "</tr>");
+        } else {
+          const fwW = Math.max(1.2, Math.min(100, (fwS / totalSpan) * 100));
+          rows.push("<tr>"
+            + "<td>Firmware + Bootloader &rarr; Kernel</td>"
+            + "<td><span class='phase-tag phase-kernel'>fw</span></td>"
+            + "<td class='boot-num'>" + esc(fmtSec(fwS)) + "</td>"
+            + "<td class='boot-num'>0.00 s</td>"
+            + "<td class='boot-num'>+" + esc(fmtSec(fwS)) + "</td>"
+            + "<td class='boot-num " + (fwS >= 2.0 ? "warn" : "") + "'>+" + esc(fmtSec(fwS)) + "</td>"
+            + "<td class='boot-bar-cell'><div class='boot-bar-track' title='" + esc(bt.firmware_source || "") + "'><div class='boot-bar-fill " + barClassFor(fwS) + "' style='margin-left:0.0%;width:" + fwW.toFixed(1) + "%;'></div></div></td>"
+            + "</tr>");
+        }
+      }
+      list.forEach(function (m) {
         const phase = m.phase || "bg";
         const refDelta = m.crit_delta_s !== null && m.crit_delta_s !== undefined ? m.crit_delta_s : m.delta_s;
-        const startPct = Math.max(0, Math.min(100, ((m.t_s - (refDelta || 0)) / maxT) * 100));
-        const widthPct = Math.max(1.2, Math.min(100 - startPct, ((refDelta || 0) / maxT) * 100));
+        const absEnd = offsetS + m.t_s;
+        const startPct = Math.max(0, Math.min(100, ((absEnd - (refDelta || 0)) / totalSpan) * 100));
+        const widthPct = Math.max(1.2, Math.min(100 - startPct, ((refDelta || 0) / totalSpan) * 100));
         const dCls = refDelta >= 5.0 ? "err" : (refDelta >= 2.0 ? "warn" : "");
         const critText = (m.crit_delta_s !== null && m.crit_delta_s !== undefined) ? ("+" + fmtSec(m.crit_delta_s)) : "-";
         const poText = fwS !== null ? fmtSec(fwS + m.t_s) : "-";
-        return "<tr>"
+        rows.push("<tr>"
           + "<td>" + esc(m.label) + "</td>"
           + "<td><span class='phase-tag phase-" + esc(phase) + "'>" + esc(phase) + "</span></td>"
           + "<td class='boot-num'>" + esc(poText) + "</td>"
@@ -2868,8 +2942,9 @@ def render_diag_html() -> bytes:
           + "<td class='boot-num'>+" + esc(fmtSec(m.delta_s)) + "</td>"
           + "<td class='boot-num " + dCls + "'>" + esc(critText) + "</td>"
           + "<td class='boot-bar-cell'><div class='boot-bar-track' title='" + esc(m.source || "") + "'><div class='boot-bar-fill " + barClassFor(refDelta) + "' style='margin-left:" + startPct.toFixed(1) + "%;width:" + widthPct.toFixed(1) + "%;'></div></div></td>"
-          + "</tr>";
-      }).join("");
+          + "</tr>");
+      });
+      tbody.innerHTML = rows.join("");
     }
     let lastUsbSignature = "";
     let usbExportInFlight = false;

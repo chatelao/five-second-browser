@@ -819,9 +819,73 @@
     }, 350);
   }
 
+  function initJellyfinPerfTelemetry() {
+    if (!isMedia) return;
+    let logged = false;
+    try { logged = sessionStorage.getItem("fs5s_jf_perf_logged") === "1"; } catch (_) {}
+    if (logged) return;
+
+    function collectAndLog() {
+      if (logged) return;
+      logged = true;
+      try { sessionStorage.setItem("fs5s_jf_perf_logged", "1"); } catch (_) {}
+      try {
+        const nav = (performance.getEntriesByType && performance.getEntriesByType("navigation")[0]) || null;
+        const res = (performance.getEntriesByType && performance.getEntriesByType("resource")) || [];
+        let fromCache = 0;
+        let fromNet = 0;
+        let totalBytes = 0;
+        const slow = [];
+        for (let i = 0; i < res.length; i++) {
+          const r = res[i];
+          const ts = typeof r.transferSize === "number" ? r.transferSize : -1;
+          if (ts === 0) fromCache += 1;
+          else if (ts > 0) {
+            fromNet += 1;
+            totalBytes += ts;
+          }
+          let shortName = r.name || "";
+          try {
+            const u = new URL(shortName);
+            shortName = u.pathname + (u.search ? u.search.slice(0, 24) : "");
+            if (shortName.length > 48) shortName = "..." + shortName.slice(-45);
+          } catch (_) {}
+          slow.push({
+            name: shortName,
+            ms: Math.round(r.duration || 0),
+            kb: ts >= 0 ? Math.round(ts / 1024) : -1,
+            type: r.initiatorType || ""
+          });
+        }
+        slow.sort(function (a, b) { return b.ms - a.ms; });
+        const summary = {
+          ttfb_ms: nav ? Math.round((nav.responseStart || 0) - (nav.requestStart || 0)) : null,
+          dom_interactive_ms: nav ? Math.round(nav.domInteractive || 0) : null,
+          dom_complete_ms: nav ? Math.round(nav.domComplete || 0) : null,
+          load_ms: nav ? Math.round(nav.loadEventEnd || 0) : null,
+          res_total: res.length,
+          res_cache: fromCache,
+          res_net: fromNet,
+          net_kb: Math.round(totalBytes / 1024),
+          slowest: slow.slice(0, 5)
+        };
+        extLog("info", "Jellyfin perf telemetry", summary);
+      } catch (_) {}
+    }
+
+    if (document.readyState === "complete") {
+      setTimeout(collectAndLog, 2200);
+    } else {
+      window.addEventListener("load", function () {
+        setTimeout(collectAndLog, 2200);
+      }, { once: true });
+    }
+  }
+
   function startContentHooks() {
     mountBar();
     initJellyfinGuestAutoLogin();
+    initJellyfinPerfTelemetry();
   }
 
   if (document.readyState === "loading") {

@@ -181,15 +181,33 @@ prewarm_jellyfin_background() {
     return 0
   fi
   (
-    local info_m index_m
+    local info_m index_m hdr_file body_file cc_hdr etag_hdr enc_hdr js_path js_hdrs js_m
+    hdr_file="/tmp/5s-jf-hdrs.$$"
+    body_file="/tmp/5s-jf-index.$$"
     info_m="$(curl -fsS -o /dev/null -m 3 \
       -w 'dns=%{time_namelookup}s tcp=%{time_connect}s ttfb=%{time_starttransfer}s total=%{time_total}s code=%{http_code}' \
       "http://debian.local:8096/System/Info/Public" 2>/dev/null || echo "failed")"
     usb_log "network" "jellyfin prewarm (/System/Info/Public): ${info_m}"
-    index_m="$(curl -fsS -o /dev/null -m 3 \
-      -w 'dns=%{time_namelookup}s tcp=%{time_connect}s ttfb=%{time_starttransfer}s total=%{time_total}s code=%{http_code}' \
+    index_m="$(curl -fsS -D "$hdr_file" -o "$body_file" -m 3 \
+      -w 'dns=%{time_namelookup}s tcp=%{time_connect}s ttfb=%{time_starttransfer}s total=%{time_total}s size=%{size_download}B code=%{http_code}' \
       "http://debian.local:8096/web/index.html" 2>/dev/null || echo "failed")"
-    usb_log "network" "jellyfin prewarm (/web/index.html): ${index_m}"
+    cc_hdr="$(grep -i '^cache-control:' "$hdr_file" 2>/dev/null | head -n 1 | tr -d '\r' | cut -d: -f2- | xargs || true)"
+    etag_hdr="$(grep -i '^etag:' "$hdr_file" 2>/dev/null | head -n 1 | tr -d '\r' | cut -d: -f2- | xargs || true)"
+    enc_hdr="$(grep -i '^content-encoding:' "$hdr_file" 2>/dev/null | head -n 1 | tr -d '\r' | cut -d: -f2- | xargs || true)"
+    usb_log "network" "jellyfin prewarm (/web/index.html): ${index_m} cc='${cc_hdr:-none}' etag='${etag_hdr:-none}' enc='${enc_hdr:-none}'"
+    js_path="$(grep -oE 'src="[^"]+\.js[^"]*"' "$body_file" 2>/dev/null | head -n 1 | sed 's/^src="//;s/"$//' || true)"
+    if [[ -n "$js_path" ]]; then
+      [[ "$js_path" != /* ]] && js_path="/web/${js_path}"
+      js_hdrs="/tmp/5s-jf-js-hdrs.$$"
+      js_m="$(curl -fsS -I -D "$js_hdrs" -o /dev/null -m 3 \
+        -w 'ttfb=%{time_starttransfer}s code=%{http_code}' \
+        "http://debian.local:8096${js_path}" 2>/dev/null || echo "failed")"
+      cc_hdr="$(grep -i '^cache-control:' "$js_hdrs" 2>/dev/null | head -n 1 | tr -d '\r' | cut -d: -f2- | xargs || true)"
+      etag_hdr="$(grep -i '^etag:' "$js_hdrs" 2>/dev/null | head -n 1 | tr -d '\r' | cut -d: -f2- | xargs || true)"
+      usb_log "network" "jellyfin asset (${js_path}): ${js_m} cc='${cc_hdr:-none}' etag='${etag_hdr:-none}'"
+      rm -f "$js_hdrs"
+    fi
+    rm -f "$hdr_file" "$body_file"
   ) >/dev/null 2>&1 &
 }
 

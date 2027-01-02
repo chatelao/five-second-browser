@@ -506,28 +506,22 @@ static pid_t spawn_ssd_readahead_async(void) {
         reset_child_signals();
         (void)setpgid(0, 0);
         pin_cpus(1, 3);
-        set_idle_ioprio();
-        errno = 0;
-        if (nice(10) == -1 && errno != 0) {
-            /* Best-effort priority adjustment */
-        }
-        /* Updated for Debian 12 Mesa (iris_dri.so on Broadwell Gen 8) and 1x display. */
+        /* Prioritize Cage + Chromium hot path; skip unused Gen9+ iHD driver on Broadwell Gen 8. */
         static const char *const files[] = {
             "/usr/bin/cage",
-            "/usr/lib/x86_64-linux-gnu/dri/iris_dri.so",
-            "/usr/lib/x86_64-linux-gnu/dri/i965_drv_video.so",
-            "/usr/lib/x86_64-linux-gnu/dri/iHD_drv_video.so",
-            "/usr/lib/x86_64-linux-gnu/libEGL_mesa.so.0",
-            "/usr/lib/x86_64-linux-gnu/libwayland-client.so.0",
             "/usr/lib/chromium/chromium",
-            "/usr/lib/chromium/libEGL.so",
-            "/usr/lib/chromium/libGLESv2.so",
-            "/usr/lib/chromium/icudtl.dat",
             "/usr/lib/chromium/v8_context_snapshot.bin",
+            "/usr/lib/chromium/icudtl.dat",
             "/usr/lib/chromium/resources.pak",
             "/usr/lib/chromium/chrome_100_percent.pak",
             "/usr/lib/chromium/locales/en-US.pak",
+            "/usr/lib/x86_64-linux-gnu/dri/iris_dri.so",
+            "/usr/lib/x86_64-linux-gnu/libEGL_mesa.so.0",
+            "/usr/lib/x86_64-linux-gnu/libwayland-client.so.0",
+            "/usr/lib/chromium/libEGL.so",
+            "/usr/lib/chromium/libGLESv2.so",
             "/usr/lib/chromium/libffmpeg.so",
+            "/usr/lib/x86_64-linux-gnu/dri/i965_drv_video.so",
             NULL
         };
         for (size_t i = 0; files[i] != NULL; i++) {
