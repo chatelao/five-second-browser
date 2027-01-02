@@ -394,8 +394,8 @@ run_cage_tier() {
       echo "$cpid" > "$state_dir/chromium_pid"
       (
         sleep 4
-        http_kb=$(du -sk "$cache_dir" 2>/dev/null | awk '{print $1}' || echo 0)
-        code_kb=$(du -sk "$prof_dir/Default/Code Cache" 2>/dev/null | awk '{print $1}' || echo 0)
+        http_kb=$(du -sk "$cache_dir" 2>/dev/null | cut -f1 || echo 0)
+        code_kb=$(du -sk "$prof_dir/Default/Code Cache" 2>/dev/null | cut -f1 || echo 0)
         code_n=$(find "$prof_dir/Default/Code Cache" -type f 2>/dev/null | wc -l || echo 0)
         echo "5s-browser: chromium cache stats: http_cache=${http_kb}KB code_cache=${code_kb}KB (${code_n} files)" >> "$state_dir/logs/apps.log" 2>/dev/null || true
       ) >/dev/null 2>&1 &
