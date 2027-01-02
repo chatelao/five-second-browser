@@ -886,6 +886,13 @@
     mountBar();
     initJellyfinGuestAutoLogin();
     initJellyfinPerfTelemetry();
+    if (isMedia && navigator.serviceWorker && typeof navigator.serviceWorker.getRegistrations === "function") {
+      navigator.serviceWorker.getRegistrations().then(function (regs) {
+        for (let i = 0; i < regs.length; i++) {
+          regs[i].unregister().catch(function () {});
+        }
+      }).catch(function () {});
+    }
   }
 
   if (document.readyState === "loading") {

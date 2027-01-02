@@ -499,7 +499,33 @@ static pid_t spawn_udevd_early_async(void) {
     return pid;
 }
 
-static pid_t spawn_ssd_readahead_async(void) {
+static void prefetch_dir_files(const char *dir_path, size_t max_files, size_t max_bytes) {
+    DIR *dir = opendir(dir_path);
+    if (!dir) return;
+    struct dirent *ent;
+    size_t count = 0;
+    size_t total = 0;
+    char path[PATH_MAX];
+    while ((ent = readdir(dir)) != NULL && count < max_files && total < max_bytes) {
+        if (ent->d_name[0] == '.') continue;
+        int n = snprintf(path, sizeof(path), "%.3900s/%.180s", dir_path, ent->d_name);
+        if (n <= 0 || (size_t)n >= sizeof(path)) continue;
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        struct stat st;
+        if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
+            size_t sz = (size_t)st.st_size;
+            if (sz > max_bytes - total) sz = max_bytes - total;
+            (void)posix_fadvise(fd, 0, (off_t)sz, POSIX_FADV_WILLNEED);
+            total += sz;
+            count++;
+        }
+        close(fd);
+    }
+    closedir(dir);
+}
+
+static pid_t spawn_ssd_readahead_async(const char *state_dir) {
     pid_t pid = fork();
     if (pid < 0) return -1;
     if (pid == 0) {
@@ -532,6 +558,15 @@ static pid_t spawn_ssd_readahead_async(void) {
                 (void)posix_fadvise(fd, 0, st.st_size, POSIX_FADV_WILLNEED);
             }
             close(fd);
+        }
+        if (state_dir && state_dir[0] != '\0') {
+            char cache_path[PATH_MAX];
+            snprintf(cache_path, sizeof(cache_path), "%.3900s/chromium_profile/Default/Code Cache/js", state_dir);
+            prefetch_dir_files(cache_path, 256, 32U * 1024U * 1024U);
+            snprintf(cache_path, sizeof(cache_path), "%.3900s/chromium_cache/Cache_Data", state_dir);
+            prefetch_dir_files(cache_path, 256, 32U * 1024U * 1024U);
+            snprintf(cache_path, sizeof(cache_path), "%.3900s/chromium_cache", state_dir);
+            prefetch_dir_files(cache_path, 128, 16U * 1024U * 1024U);
         }
         _exit(0);
     }
@@ -1057,7 +1092,7 @@ int main(int argc, char **argv) {
             log_boot("5s-init: spawned async udevd+fast-trigger (pid=%d)", (int)udev_early_pid);
         }
         if (fast_internal_root) {
-            readahead_pid = spawn_ssd_readahead_async();
+            readahead_pid = spawn_ssd_readahead_async(state_dir);
             if (readahead_pid > 0) {
                 log_boot("5s-init: spawned SSD readahead (pid=%d)", (int)readahead_pid);
             }

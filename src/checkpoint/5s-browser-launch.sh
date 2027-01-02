@@ -246,14 +246,7 @@ fi
 export LIBSEAT_BACKEND="${LIBSEAT_BACKEND:-$DEFAULT_LIBSEAT_BACKEND}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR}/bus}"
 
-if command -v dbus-daemon >/dev/null 2>&1 && [[ ! -S "${XDG_RUNTIME_DIR}/bus" ]]; then
-  if [[ "$EUID" -eq 0 && -n "$RUN_UID" ]] && command -v setpriv >/dev/null 2>&1; then
-    setpriv --reuid="$RUN_UID" --regid="$RUN_GID" --init-groups \
-      dbus-daemon --session --address="unix:path=${XDG_RUNTIME_DIR}/bus" --fork --nopidfile 2>/dev/null || true
-  else
-    dbus-daemon --session --address="unix:path=${XDG_RUNTIME_DIR}/bus" --fork --nopidfile 2>/dev/null || true
-  fi
-fi
+# seatd does not require a session dbus-daemon; skipping it saves ~20-40ms and 1 process on boot.
 
 if [[ ! -e /dev/dri/card0 && ! -e /dev/dri/card1 ]] && command -v modprobe >/dev/null 2>&1; then
   log_msg "5s-browser: waiting for i915 (loaded early by 5s-init)..."
@@ -354,6 +347,7 @@ run_cage_tier() {
   if [[ -r /proc/uptime && -w /run ]]; then
     read -r _up _ < /proc/uptime || _up="0.00"
     echo "cage_launch_${tier}_uptime=${_up}" >> /run/5s-boot-marks 2>/dev/null || true
+    chmod 0666 /run/5s-boot-marks 2>/dev/null || true
   fi
   log_msg "5s-browser: launching tier '${tier}' (${CHROMIUM_BIN}) -> ${cage_log}"
 
@@ -392,13 +386,6 @@ run_cage_tier() {
       "$bin" "$@" "--user-data-dir=$prof_dir" "--disk-cache-dir=$cache_dir" "${proxy_url}/app" &
       cpid=$!
       echo "$cpid" > "$state_dir/chromium_pid"
-      (
-        sleep 4
-        http_kb=$(du -sk "$cache_dir" 2>/dev/null | cut -f1 || echo 0)
-        code_kb=$(du -sk "$prof_dir/Default/Code Cache" 2>/dev/null | cut -f1 || echo 0)
-        code_n=$(find "$prof_dir/Default/Code Cache" -type f 2>/dev/null | wc -l || echo 0)
-        echo "5s-browser: chromium cache stats: http_cache=${http_kb}KB code_cache=${code_kb}KB (${code_n} files)" >> "$state_dir/logs/apps.log" 2>/dev/null || true
-      ) >/dev/null 2>&1 &
       wait "$cpid"
       rc=$?
       rm -f "$state_dir/chromium_pid"
@@ -413,6 +400,15 @@ run_cage_tier() {
   '
 
   local extra_env=("WLR_DRM_NO_ATOMIC=1" "WLR_DRM_NO_MODIFIERS=1")
+
+  (
+    sleep 4
+    local http_kb code_kb code_n
+    http_kb="$(du -sk "$STATE_DIR/chromium_cache" 2>/dev/null | cut -f1 || echo 0)"
+    code_kb="$(du -sk "$STATE_DIR/chromium_profile/Default/Code Cache" 2>/dev/null | cut -f1 || echo 0)"
+    code_n="$(find "$STATE_DIR/chromium_profile/Default/Code Cache" -type f 2>/dev/null | wc -l || echo 0)"
+    log_msg "5s-browser: chromium cache stats: http_cache=${http_kb}KB code_cache=${code_kb}KB (${code_n} files)"
+  ) >/dev/null 2>&1 &
 
   set +e
   if [[ "$EUID" -eq 0 && -n "$RUN_UID" ]] && command -v setpriv >/dev/null 2>&1; then

@@ -274,7 +274,7 @@ try {
   if (chrome.declarativeNetRequest && typeof chrome.declarativeNetRequest.updateDynamicRules === "function") {
     chrome.declarativeNetRequest.updateDynamicRules(
       {
-        removeRuleIds: [1],
+        removeRuleIds: [1, 2],
         addRules: [
           {
             id: 1,
@@ -292,6 +292,17 @@ try {
             condition: {
               urlFilter: "||youtube.com/tv",
               resourceTypes: ["main_frame", "sub_frame", "xmlhttprequest", "script"]
+            }
+          },
+          {
+            id: 2,
+            priority: 1,
+            action: {
+              type: "block"
+            },
+            condition: {
+              urlFilter: "||debian.local:8096/web/serviceworker.js",
+              resourceTypes: ["script", "other", "xmlhttprequest"]
             }
           }
         ]
