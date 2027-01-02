@@ -1602,6 +1602,77 @@ def _parse_boot_marks_lines(lines: list[str], milestones: dict[str, dict]) -> fl
     return init_entry_s
 
 
+def read_firmware_boot_timing(
+    fpdt_dir: str = "/sys/firmware/acpi/fpdt/boot",
+    ev_dir: str = "/sys/firmware/efi/efivars",
+    fpdt_table_path: str = "/sys/firmware/acpi/tables/FPDT",
+) -> dict:
+    """Read pre-kernel power-on timing from ACPI FPDT sysfs and systemd-boot efivars."""
+    loader_guid = "4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
+    lines: list[str] = []
+    values: dict[str, float | int | str] = {}
+    fw_to_kernel_s: float | None = None
+    fw_source: str | None = None
+
+    if os.path.isdir(fpdt_dir):
+        for fn in sorted(os.listdir(fpdt_dir)):
+            fp = os.path.join(fpdt_dir, fn)
+            if not os.path.isfile(fp):
+                continue
+            try:
+                with open(fp, "r", encoding="utf-8", errors="replace") as ff:
+                    raw_v = ff.read().strip()
+                if fn.endswith("_ns") and raw_v.isdigit():
+                    sec = int(raw_v) / 1e9
+                    lines.append(f"fpdt.{fn}: {raw_v} ({sec:.3f}s)")
+                    values[f"fpdt.{fn}"] = round(sec, 4)
+                    if fn == "exit_boot_services_exit_ns" and sec > 0:
+                        fw_to_kernel_s = sec
+                        fw_source = "ACPI FPDT"
+                else:
+                    lines.append(f"fpdt.{fn}: {raw_v}")
+                    values[f"fpdt.{fn}"] = raw_v
+            except OSError:
+                pass
+    else:
+        lines.append("fpdt.sysfs: unavailable (needs CONFIG_ACPI_FPDT=y)")
+
+    if os.path.isfile(fpdt_table_path):
+        try:
+            sz = os.path.getsize(fpdt_table_path)
+            lines.append(f"fpdt.table_bytes: {sz}")
+            values["fpdt.table_bytes"] = sz
+        except OSError:
+            pass
+
+    for evn in ("LoaderInfo", "LoaderEntrySelected", "LoaderTimeInitUSec", "LoaderTimeExecUSec", "LoaderTimeMenuUSec"):
+        evp = os.path.join(ev_dir, f"{evn}-{loader_guid}")
+        if os.path.isfile(evp):
+            try:
+                with open(evp, "rb") as ef:
+                    raw_b = ef.read()
+                val_s = raw_b[4:].decode("utf-16-le", errors="ignore").replace("\x00", "").strip() if len(raw_b) > 4 else ""
+                if evn.endswith("USec") and val_s.isdigit():
+                    sec = int(val_s) / 1e6
+                    lines.append(f"efi.{evn}: {val_s} ({sec:.3f}s)")
+                    values[f"efi.{evn}"] = round(sec, 4)
+                    if fw_to_kernel_s is None and evn == "LoaderTimeExecUSec" and sec > 0:
+                        fw_to_kernel_s = sec
+                        fw_source = "systemd-boot"
+                elif val_s:
+                    lines.append(f"efi.{evn}: {val_s}")
+                    values[f"efi.{evn}"] = val_s
+            except OSError:
+                pass
+
+    return {
+        "firmware_to_kernel_s": round(fw_to_kernel_s, 3) if fw_to_kernel_s is not None else None,
+        "firmware_source": fw_source,
+        "details": values,
+        "lines": lines,
+    }
+
+
 def collect_boot_timing(state: ProxyState) -> dict:
     milestones: dict[str, dict] = {}
     sources_used: list[str] = []
@@ -1748,6 +1819,7 @@ def collect_boot_timing(state: ProxyState) -> dict:
     largest_crit_gap: dict | None = None
     total_to_app_s: float | None = None
     total_to_online_s: float | None = None
+    total_to_web_s: float | None = None
     first_app_seen = False
 
     for item in ordered:
@@ -1777,13 +1849,32 @@ def collect_boot_timing(state: ProxyState) -> dict:
             first_app_seen = True
         elif item["key"] == "net_online":
             total_to_online_s = item["t_s"]
+        elif item["key"] == "first_web_loaded":
+            total_to_web_s = item["t_s"]
+
+    fw_info = read_firmware_boot_timing() if os.environ.get("MOCK_MODE", "0") != "1" else {
+        "firmware_to_kernel_s": None,
+        "firmware_source": None,
+        "details": {},
+        "lines": [],
+    }
+    fw_s = fw_info["firmware_to_kernel_s"]
+    if fw_s is not None and fw_info["firmware_source"]:
+        sources_used.append(fw_info["firmware_source"])
 
     return {
         "available": len(ordered) > 0,
         "sources": sources_used,
         "milestones": ordered,
+        "firmware_to_kernel_s": fw_s,
+        "firmware_source": fw_info["firmware_source"],
+        "firmware_timing": fw_info["details"],
         "total_to_app_s": total_to_app_s,
         "total_to_online_s": total_to_online_s,
+        "total_to_web_s": total_to_web_s,
+        "power_on_to_app_s": round(fw_s + total_to_app_s, 3) if (fw_s is not None and total_to_app_s is not None) else None,
+        "power_on_to_online_s": round(fw_s + total_to_online_s, 3) if (fw_s is not None and total_to_online_s is not None) else None,
+        "power_on_to_web_s": round(fw_s + total_to_web_s, 3) if (fw_s is not None and total_to_web_s is not None) else None,
         "largest_critical_gap": largest_crit_gap,
     }
 
@@ -2070,54 +2161,9 @@ def refresh_local_logs(state: ProxyState) -> None:
 
     if os.path.isfile("/run/5s-boot-marks"):
         try:
-            loader_guid = "4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
-            ev_dir = "/sys/firmware/efi/efivars"
-            fpdt_dir = "/sys/firmware/acpi/fpdt/boot"
-            fw_lines: list[str] = []
-            fw_to_kernel_s: float | None = None
-
-            if os.path.isdir(fpdt_dir):
-                for fn in sorted(os.listdir(fpdt_dir)):
-                    fp = os.path.join(fpdt_dir, fn)
-                    if not os.path.isfile(fp):
-                        continue
-                    try:
-                        with open(fp, "r", encoding="utf-8", errors="replace") as ff:
-                            raw_v = ff.read().strip()
-                        if fn.endswith("_ns") and raw_v.isdigit():
-                            sec = int(raw_v) / 1e9
-                            fw_lines.append(f"fpdt.{fn}: {raw_v} ({sec:.3f}s)")
-                            if fn == "exit_boot_services_exit_ns" and sec > 0:
-                                fw_to_kernel_s = sec
-                        else:
-                            fw_lines.append(f"fpdt.{fn}: {raw_v}")
-                    except OSError:
-                        pass
-            else:
-                fw_lines.append("fpdt.sysfs: unavailable (needs CONFIG_ACPI_FPDT=y)")
-
-            if os.path.isfile("/sys/firmware/acpi/tables/FPDT"):
-                try:
-                    fw_lines.append(f"fpdt.table_bytes: {os.path.getsize('/sys/firmware/acpi/tables/FPDT')}")
-                except OSError:
-                    pass
-
-            for evn in ("LoaderInfo", "LoaderEntrySelected", "LoaderTimeInitUSec", "LoaderTimeExecUSec", "LoaderTimeMenuUSec"):
-                evp = os.path.join(ev_dir, f"{evn}-{loader_guid}")
-                if os.path.isfile(evp):
-                    try:
-                        with open(evp, "rb") as ef:
-                            raw_b = ef.read()
-                        val_s = raw_b[4:].decode("utf-16-le", errors="ignore").replace("\x00", "").strip() if len(raw_b) > 4 else ""
-                        if evn.endswith("USec") and val_s.isdigit():
-                            sec = int(val_s) / 1e6
-                            fw_lines.append(f"efi.{evn}: {val_s} ({sec:.3f}s)")
-                            if fw_to_kernel_s is None and evn == "LoaderTimeExecUSec" and sec > 0:
-                                fw_to_kernel_s = sec
-                        elif val_s:
-                            fw_lines.append(f"efi.{evn}: {val_s}")
-                    except OSError:
-                        pass
+            fw_info = read_firmware_boot_timing()
+            fw_lines = fw_info["lines"]
+            fw_to_kernel_s = fw_info["firmware_to_kernel_s"]
 
             with open("/run/5s-boot-marks", "r", encoding="utf-8", errors="replace") as mf:
                 marks_text = mf.read()
@@ -2577,14 +2623,15 @@ def render_diag_html() -> bytes:
         <tr>
           <th>Milestone</th>
           <th>Phase</th>
-          <th class="boot-num">Elapsed</th>
+          <th class="boot-num">Power-On</th>
+          <th class="boot-num">Kernel</th>
           <th class="boot-num">Step (&#916;)</th>
           <th class="boot-num">Crit. &#916;</th>
           <th class="boot-bar-cell">Timeline</th>
         </tr>
       </thead>
       <tbody id="tbody-boot">
-        <tr><td colspan="6" style="color:#64748b;">(loading...)</td></tr>
+        <tr><td colspan="7" style="color:#64748b;">(loading...)</td></tr>
       </tbody>
     </table>
   </div>
@@ -2621,6 +2668,14 @@ def render_diag_html() -> bytes:
         ];
         if (d.build_commit) sysRows.push(row("Build Commit", d.build_commit));
         if (d.built_at) sysRows.push(row("Built At", d.built_at));
+        const bt = d.boot_timing || {};
+        const fwS = (bt.firmware_to_kernel_s !== null && bt.firmware_to_kernel_s !== undefined) ? Number(bt.firmware_to_kernel_s) : null;
+        if (fwS !== null) {
+          sysRows.push(row("Firmware -> Kernel", fwS.toFixed(2) + " s" + (bt.firmware_source ? " (" + bt.firmware_source + ")" : ""), "ok"));
+          if (d.uptime_s !== null) {
+            sysRows.push(row("Power-On Time", (Number(d.uptime_s) + fwS).toFixed(1) + " s", "ok"));
+          }
+        }
         sysRows.push(
           row("Kernel", d.kernel),
           row("Hostname", d.hostname),
@@ -2687,18 +2742,34 @@ def render_diag_html() -> bytes:
       const sumEl = document.getElementById("boot-summary");
       const tbody = document.getElementById("tbody-boot");
       const list = (bt && Array.isArray(bt.milestones)) ? bt.milestones : [];
+      const fwS = (bt && bt.firmware_to_kernel_s !== null && bt.firmware_to_kernel_s !== undefined) ? Number(bt.firmware_to_kernel_s) : null;
       if (list.length === 0) {
         sumEl.innerHTML = "<span class='boot-pill'>No boot timing marks recorded yet.</span>";
-        tbody.innerHTML = "<tr><td colspan='6' style='color:#64748b;'>(no milestones found)</td></tr>";
+        tbody.innerHTML = "<tr><td colspan='7' style='color:#64748b;'>(no milestones found)</td></tr>";
         return;
       }
       const pills = [];
+      if (fwS !== null) {
+        const src = bt.firmware_source ? (" (" + esc(bt.firmware_source) + ")") : "";
+        pills.push("<span class='boot-pill'>Power-On &rarr; Kernel: <strong>" + esc(fmtSec(fwS)) + "</strong>" + src + "</span>");
+      } else {
+        pills.push("<span class='boot-pill'>Power-On &rarr; Kernel: <span class='warn'>unavailable</span></span>");
+      }
       if (bt.total_to_app_s !== null && bt.total_to_app_s !== undefined) {
+        const val = fwS !== null ? (fwS + bt.total_to_app_s) : bt.total_to_app_s;
+        const lbl = fwS !== null ? "Power-On &rarr; /app: " : "First /app: ";
         const cls = bt.total_to_app_s <= 5.5 ? "ok" : (bt.total_to_app_s <= 10.0 ? "warn" : "err");
-        pills.push("<span class='boot-pill'>First /app: <strong class='" + cls + "'>" + esc(fmtSec(bt.total_to_app_s)) + "</strong></span>");
+        pills.push("<span class='boot-pill'>" + lbl + "<strong class='" + cls + "'>" + esc(fmtSec(val)) + "</strong></span>");
       }
       if (bt.total_to_online_s !== null && bt.total_to_online_s !== undefined) {
-        pills.push("<span class='boot-pill'>Wi-Fi Online: <strong>" + esc(fmtSec(bt.total_to_online_s)) + "</strong></span>");
+        const val = fwS !== null ? (fwS + bt.total_to_online_s) : bt.total_to_online_s;
+        const lbl = fwS !== null ? "Power-On &rarr; Online: " : "Wi-Fi Online: ";
+        pills.push("<span class='boot-pill'>" + lbl + "<strong>" + esc(fmtSec(val)) + "</strong></span>");
+      }
+      if (bt.total_to_web_s !== null && bt.total_to_web_s !== undefined) {
+        const val = fwS !== null ? (fwS + bt.total_to_web_s) : bt.total_to_web_s;
+        const lbl = fwS !== null ? "Power-On &rarr; Web App: " : "Web App: ";
+        pills.push("<span class='boot-pill'>" + lbl + "<strong>" + esc(fmtSec(val)) + "</strong></span>");
       }
       if (bt.largest_critical_gap) {
         const g = bt.largest_critical_gap;
@@ -2715,9 +2786,11 @@ def render_diag_html() -> bytes:
         const widthPct = Math.max(1.2, Math.min(100 - startPct, ((refDelta || 0) / maxT) * 100));
         const dCls = refDelta >= 5.0 ? "err" : (refDelta >= 2.0 ? "warn" : "");
         const critText = (m.crit_delta_s !== null && m.crit_delta_s !== undefined) ? ("+" + fmtSec(m.crit_delta_s)) : "-";
+        const poText = fwS !== null ? fmtSec(fwS + m.t_s) : "-";
         return "<tr>"
           + "<td>" + esc(m.label) + "</td>"
           + "<td><span class='phase-tag phase-" + esc(phase) + "'>" + esc(phase) + "</span></td>"
+          + "<td class='boot-num'>" + esc(poText) + "</td>"
           + "<td class='boot-num'>" + esc(fmtSec(m.t_s)) + "</td>"
           + "<td class='boot-num'>+" + esc(fmtSec(m.delta_s)) + "</td>"
           + "<td class='boot-num " + dCls + "'>" + esc(critText) + "</td>"
